@@ -133,15 +133,17 @@ function fitText(language, element) {
   const text = plain(element.text);
   const maxLines = element.maxLines ?? 1;
   let chosen = null;
-  for (const size of sizesFor(language, element.height)) {
+  const candidates = element.fixedSize ? [element.fixedSize] : sizesFor(language, element.height);
+  for (const size of candidates) {
     const result = wrap(language, text, size, element.maxWidth, maxLines);
-    if (result.fits) {
+    const lineHeight = Math.round(size.height * 1.12);
+    if (result.fits && result.lines.length * lineHeight <= element.height) {
       chosen = { size, lines: result.lines };
       break;
     }
   }
   if (!chosen) {
-    const size = smallestSize(language);
+    const size = element.fixedSize ?? smallestSize(language);
     const { lines } = wrap(language, text, size, element.maxWidth, maxLines);
     chosen = { size, lines: lines.slice(0, maxLines).map((line) => truncate(language, line, size, element.maxWidth)) };
   }
@@ -169,7 +171,7 @@ function fitText(language, element) {
 
 // ---------- desenho dos modelos ----------
 
-function priceBlock(language, { x, y, width, height, value }) {
+function priceBlock(language, { x, y, width, height, value, numberSize, reverse = false }) {
   // "R$" pequeno ao lado do número grande, o conjunto centralizado.
   const numberText = formatPrice(value);
   const symbolHeight = Math.round(height * 0.34);
@@ -181,12 +183,29 @@ function priceBlock(language, { x, y, width, height, value }) {
     y,
     maxWidth: width - symbolProbe.width - gap,
     height,
+    fixedSize: numberSize,
+    reverse,
   });
   const totalWidth = symbolProbe.width + gap + number.width;
   const startX = x + Math.max(0, Math.round((width - totalWidth) / 2));
   const symbol = { ...symbolProbe, x: startX, y: y + Math.round(height * 0.08), boxX: startX, boxWidth: symbolProbe.width, align: "left" };
   const big = { ...number, x: startX + symbolProbe.width + gap, boxX: startX + symbolProbe.width + gap, boxWidth: number.width, align: "left" };
   return [symbol, big];
+}
+
+function sharedPriceNumberSize(language, values, width, height) {
+  const symbolHeight = Math.round(height * 0.34);
+  const [symbol] = fitText(language, { text: "R$", x: 0, y: 0, maxWidth: width, height: symbolHeight });
+  const gap = Math.round(height * 0.06);
+  const longestPrice = values.map(formatPrice).sort((a, b) => b.length - a.length)[0];
+  const [number] = fitText(language, {
+    text: longestPrice,
+    x: 0,
+    y: 0,
+    maxWidth: width - symbol.width - gap,
+    height,
+  });
+  return number.size;
 }
 
 function footer(language, data, { x, y, width, height }) {
@@ -204,103 +223,144 @@ function footer(language, data, { x, y, width, height }) {
   return [...left, ...right];
 }
 
-function reverseBand(language, { x, y, width, height, text }) {
+function reverseBand(language, { x, y, width, height, text, maxLines = 1 }) {
   const pad = Math.max(2, Math.round(height * 0.12));
-  return [
-    { kind: "box", x, y, w: width, h: height, fill: true },
-    ...fitText(language, {
-      text,
-      x: x + pad,
-      y: y + pad,
-      maxWidth: width - 2 * pad,
-      height: height - 2 * pad,
-      align: "center",
-      reverse: true,
-    }),
-  ];
-}
-
-function retailLayout(language, data, W, H, m) {
-  const inner = W - 2 * m;
-  const items = [];
+  const items = language === "ZPL" ? [{ kind: "box", x, y, w: width, h: height, fill: true }] : [];
   items.push(...fitText(language, {
-    text: data.name, x: m, y: m, maxWidth: inner, height: Math.round(H * 0.12), maxLines: 2,
+    text,
+    x: x + pad,
+    y: y + pad,
+    maxWidth: width - 2 * pad,
+    height: height - 2 * pad,
+    maxLines,
+    align: "center",
+    reverse: language === "ZPL",
   }));
-
-  const footerHeight = Math.round(H * 0.07);
-  const footerY = H - m - footerHeight;
-  let priceTop = Math.round(H * 0.38);
-  let value = data.retailPrice;
-
-  if (data.offerPrice) {
-    value = data.offerPrice;
-    const bandY = Math.round(H * 0.35);
-    const bandH = Math.round(H * 0.11);
-    items.push(...reverseBand(language, { x: m, y: bandY, width: Math.round(inner * 0.42), height: bandH, text: "OFERTA" }));
-    items.push(...fitText(language, {
-      text: `DE R$ ${formatPrice(data.retailPrice)}`,
-      x: m + Math.round(inner * 0.46),
-      y: bandY + Math.round(bandH * 0.15),
-      maxWidth: inner - Math.round(inner * 0.46),
-      height: Math.round(bandH * 0.75),
-      align: "right",
-    }));
-    priceTop = bandY + bandH + Math.round(H * 0.04);
-  }
-
-  const priceHeight = footerY - priceTop - Math.round(H * 0.04);
-  items.push(...priceBlock(language, { x: m, y: priceTop, width: inner, height: priceHeight, value }));
-  items.push(...footer(language, data, { x: m, y: footerY, width: inner, height: footerHeight }));
   return items;
 }
 
-function wholesaleLayout(language, data, W, H, m) {
-  const inner = W - 2 * m;
-  const items = [];
-  items.push(...fitText(language, {
-    text: data.name, x: m, y: m, maxWidth: inner, height: Math.round(H * 0.095), maxLines: 2,
-  }));
+function retailLayout(language, data, W, H, mx, my) {
+  const inner = W - 2 * mx;
+  const { items, contentY } = labelHeader(language, data, W, H, mx, my);
+  const rowHeight = Math.round(H * 0.12);
+  const badgeWidth = Math.round(inner * 0.24);
+  const offer = Boolean(data.offerPrice);
 
-  // Linha do varejo: rótulo à esquerda, preço à direita (menor que o atacado).
-  const rowY = Math.round(H * 0.27);
-  const rowH = Math.round(H * 0.15);
-  const retailValue = data.offerPrice ?? data.retailPrice;
-  items.push(...fitText(language, {
-    text: data.offerPrice ? "OFERTA VAREJO" : "VAREJO",
-    x: m,
-    y: rowY + Math.round(rowH * 0.3),
-    maxWidth: Math.round(inner * 0.45),
-    height: Math.round(rowH * 0.5),
+  items.push(...reverseBand(language, {
+    x: mx, y: contentY, width: badgeWidth, height: rowHeight,
+    text: offer ? "OFERTA" : "VAREJO",
   }));
   items.push(...fitText(language, {
-    text: `R$ ${formatPrice(retailValue)}`,
-    x: m + Math.round(inner * 0.45),
-    y: rowY,
-    maxWidth: inner - Math.round(inner * 0.45),
-    height: rowH,
+    text: offer ? `DE R$ ${formatPrice(data.retailPrice)}` : "PREÇO UNITÁRIO",
+    x: mx + badgeWidth + Math.round(H * 0.025),
+    y: contentY,
+    maxWidth: inner - badgeWidth - Math.round(H * 0.025),
+    height: rowHeight,
     align: "right",
   }));
 
-  // Faixa invertida do atacado com a quantidade mínima.
-  const bandY = rowY + rowH + Math.round(H * 0.03);
-  const bandH = Math.round(H * 0.12);
-  const unit = data.unit || "UN";
-  const prefix = data.wholesaleOfferPrice ? "OFERTA ATACADO" : "ATACADO";
-  items.push(...reverseBand(language, {
-    x: m, y: bandY, width: inner, height: bandH,
-    text: `${prefix} - A PARTIR DE ${quantity.format(data.minQuantity)} ${unit}`,
-  }));
-
-  const footerHeight = Math.round(H * 0.07);
-  const footerY = H - m - footerHeight;
-  const priceTop = bandY + bandH + Math.round(H * 0.03);
+  const footerY = H - my - Math.round(H * 0.09);
+  const priceTop = contentY + rowHeight + Math.round(H * 0.025);
   const priceHeight = footerY - priceTop - Math.round(H * 0.03);
   items.push(...priceBlock(language, {
-    x: m, y: priceTop, width: inner, height: priceHeight,
-    value: data.wholesaleOfferPrice ?? data.wholesalePrice,
+    x: mx,
+    y: priceTop,
+    width: inner,
+    height: priceHeight,
+    value: data.offerPrice ?? data.retailPrice,
   }));
-  items.push(...footer(language, data, { x: m, y: footerY, width: inner, height: footerHeight }));
+  addLabelFooter(items, language, data, W, H, mx, my);
   return items;
+}
+
+function wholesaleLayout(language, data, W, H, mx, my) {
+  const inner = W - 2 * mx;
+  const { items, contentY } = labelHeader(language, data, W, H, mx, my);
+  const rowHeight = Math.round(H * 0.12);
+  const gap = Math.round(H * 0.025);
+  const panelWidth = Math.floor((inner - gap) / 2);
+  const wholesaleX = mx + panelWidth + gap;
+  const badgeGap = Math.max(2, Math.round(H * 0.006));
+  const badgeWidth = Math.round(panelWidth * 0.38);
+  const retailValue = data.offerPrice ?? data.retailPrice;
+  const wholesaleValue = data.wholesaleOfferPrice ?? data.wholesalePrice;
+  const minimum = `A PARTIR DE ${quantity.format(data.minQuantity)} ${data.unit || "UN"}`;
+
+  items.push(...fitText(language, {
+    text: data.offerPrice ? "VAREJO - OFERTA" : "VAREJO",
+    x: mx,
+    y: contentY,
+    maxWidth: panelWidth,
+    height: rowHeight,
+    align: "center",
+  }));
+  items.push(...reverseBand(language, {
+    x: wholesaleX,
+    y: contentY,
+    width: badgeWidth,
+    height: rowHeight,
+    text: data.wholesaleOfferPrice ? "ATACADO OFERTA" : "ATACADO",
+    maxLines: 2,
+  }));
+  items.push(...fitText(language, {
+    text: minimum,
+    x: wholesaleX + badgeWidth + badgeGap,
+    y: contentY,
+    maxWidth: panelWidth - badgeWidth - badgeGap,
+    height: rowHeight,
+    align: "center",
+    maxLines: 2,
+  }));
+
+  const footerY = H - my - Math.round(H * 0.09);
+  const priceTop = contentY + rowHeight + Math.round(H * 0.025);
+  const priceHeight = footerY - priceTop - Math.round(H * 0.03);
+  const numberSize = sharedPriceNumberSize(language, [retailValue, wholesaleValue], panelWidth, priceHeight);
+  items.push(...priceBlock(language, {
+    x: mx,
+    y: priceTop,
+    width: panelWidth,
+    height: priceHeight,
+    value: retailValue,
+    numberSize,
+  }));
+  items.push(...priceBlock(language, {
+    x: wholesaleX,
+    y: priceTop,
+    width: panelWidth,
+    height: priceHeight,
+    value: wholesaleValue,
+    numberSize,
+    reverse: true,
+  }));
+  addLabelFooter(items, language, data, W, H, mx, my);
+  return items;
+}
+
+function labelHeader(language, data, W, H, mx, my) {
+  const inner = W - 2 * mx;
+  const titleHeight = Math.round(H * 0.16);
+  const separatorY = my + titleHeight + Math.round(H * 0.015);
+  const items = fitText(language, {
+    text: data.name,
+    x: mx,
+    y: my,
+    maxWidth: inner,
+    height: titleHeight,
+    maxLines: 2,
+  });
+  if (language === "ZPL") items.push({ kind: "box", x: mx, y: separatorY, w: inner, h: 2, fill: true });
+  return { items, contentY: separatorY + Math.round(H * 0.03) };
+}
+
+function addLabelFooter(items, language, data, W, H, mx, my) {
+  const inner = W - 2 * mx;
+  const height = Math.round(H * 0.09);
+  const y = H - my - height;
+  if (language === "ZPL") {
+    items.push({ kind: "box", x: mx, y: y - Math.round(H * 0.02), w: inner, h: 2, fill: true });
+  }
+  items.push(...footer(language, data, { x: mx, y, width: inner, height }));
 }
 
 // Monta a etiqueta a partir do resultado da consulta (varejo-api.mjs → lookup).
@@ -308,7 +368,8 @@ export function buildLabel(product, config, { copies = 1, printedAt = new Date()
   const dotsPerMm = config.dpi / 25.4;
   const W = Math.round(config.widthMm * dotsPerMm);
   const H = Math.round(config.heightMm * dotsPerMm);
-  const m = Math.round(2 * dotsPerMm);
+  const mx = Math.round(4 * dotsPerMm);
+  const my = Math.round(2 * dotsPerMm);
   const model = product.wholesale ? "atacado" : "varejo";
   const data = {
     name: product.description || product.shortDescription || `PRODUTO ${product.productId}`,
@@ -323,8 +384,8 @@ export function buildLabel(product, config, { copies = 1, printedAt = new Date()
     printedAt,
   };
   const items = model === "atacado"
-    ? wholesaleLayout(config.language, data, W, H, m)
-    : retailLayout(config.language, data, W, H, m);
+    ? wholesaleLayout(config.language, data, W, H, mx, my)
+    : retailLayout(config.language, data, W, H, mx, my);
   const copiesCount = Math.min(99, Math.max(1, Math.trunc(Number(copies) || 1)));
   const gap = Math.round(config.gapMm * dotsPerMm);
 
@@ -346,17 +407,12 @@ export function buildLabel(product, config, { copies = 1, printedAt = new Date()
 function toEpl(items, W, H, gap, copies) {
   const quote = (text) => `"${text.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
   const lines = ["", "N", "ZT", `q${W}`, `Q${H},${gap}`];
-  const inverted = [];
   for (const item of items) {
-    if (item.kind === "box") {
-      // A faixa é invertida (XOR) depois do texto, deixando as letras brancas.
-      if (item.fill) inverted.push(`LE${item.x},${item.y},${item.w},${item.h}`);
-      continue;
-    }
+    if (item.kind === "box") continue;
     const { font, hm, vm } = item.size;
-    lines.push(`A${item.x},${item.y},0,${font},${hm},${vm},N,${quote(item.text)}`);
+    lines.push(`A${item.x},${item.y},0,${font},${hm},${vm},${item.reverse ? "R" : "N"},${quote(item.text)}`);
   }
-  lines.push(...inverted, `P${copies}`, "");
+  lines.push(`P${copies}`, "");
   return lines.join("\n");
 }
 
@@ -398,6 +454,9 @@ function toSvg(items, W, H, language) {
       ? "'Courier New', monospace"
       : "'Arial Narrow', 'Roboto Condensed', Arial, sans-serif";
     const fontSize = Math.round(item.size.height * (language === "EPL" ? 1.05 : 1));
+    if (item.reverse) {
+      parts.push(`<rect x="${item.x}" y="${item.y}" width="${item.width}" height="${item.size.height}" fill="#111"/>`);
+    }
     parts.push(
       `<text x="${item.x}" y="${item.y + Math.round(item.size.height * 0.86)}" font-family="${family}"`
       + ` font-weight="700" font-size="${fontSize}" fill="${item.reverse ? "#fff" : "#111"}"`

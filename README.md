@@ -55,9 +55,9 @@ Configure no `.env` conforme a ligação da impressora:
 
 - **Cabo de rede (L42 Pro Full):** `IMPRESSORA_IP=<ip da impressora>`. Não precisa instalar driver. A porta padrão é 9100.
 - **USB no Mac:** ligue a impressora, vá em Ajustes do Sistema → Impressoras e Scanners → Adicionar, e escolha a Elgin L42 Pro (se pedir driver, use "Impressora PostScript Genérica"; o sistema não usa o driver). Rode `npm run impressoras`, copie o nome da fila e coloque em `IMPRESSORA_NOME`.
-- **USB no Windows:** instale o driver da Elgin L42 Pro, abra Propriedades da impressora → Compartilhamento, compartilhe com um nome curto (ex.: `ELGIN`) e coloque esse nome em `IMPRESSORA_NOME`.
+- **USB no Windows:** instale o driver da Elgin L42 Pro e coloque o nome da fila instalada em `IMPRESSORA_NOME` (veja com `npm run impressoras`). O sistema envia os comandos EPL em modo RAW diretamente à fila, sem exigir compartilhamento.
 
-Depois, informe as medidas do rolo em uso (`ETIQUETA_LARGURA_MM`, `ETIQUETA_ALTURA_MM`, `ETIQUETA_ESPACO_MM`; padrão 60 x 40 mm com 3 mm de espaço). Se a etiqueta sair deslocada ou pulando, calibre o sensor da impressora (utilitário da Elgin, opção "Calibrar sensor de etiquetas").
+Depois, informe as medidas do rolo em uso (`ETIQUETA_LARGURA_MM`, `ETIQUETA_ALTURA_MM`, `ETIQUETA_ESPACO_MM`; padrão 60 x 40 mm com 3 mm de espaço). Para etiquetas de 11 x 3 cm, use largura `110` e altura `30`. Se a etiqueta sair deslocada ou pulando, calibre o sensor da impressora (utilitário da Elgin, opção "Calibrar sensor de etiquetas").
 
 Para testar sem impressora: `IMPRESSORA_MODO=arquivo` e `IMPRESSORA_ARQUIVO=etiqueta-teste.prn`; os comandos são gravados no arquivo.
 

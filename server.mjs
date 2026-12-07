@@ -1,7 +1,7 @@
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createServer } from "node:http";
-import { extname, join, normalize } from "node:path";
+import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { VarejoApiClient } from "./src/varejo-api.mjs";
 import { buildLabel, labelConfigFromEnv } from "./src/etiquetas.mjs";
@@ -71,8 +71,9 @@ async function readJson(request) {
 
 async function serveStatic(pathname, response) {
   const requestedPath = pathname === "/" ? "/index.html" : pathname;
-  const filePath = normalize(join(publicDir, requestedPath));
-  if (!filePath.startsWith(`${publicDir}/`)) {
+  const filePath = resolve(publicDir, `.${requestedPath}`);
+  const relativePath = relative(publicDir, filePath);
+  if (relativePath === ".." || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath)) {
     sendJson(response, 404, { error: "Arquivo não encontrado." });
     return;
   }
