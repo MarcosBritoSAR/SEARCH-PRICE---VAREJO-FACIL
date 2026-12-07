@@ -1,14 +1,15 @@
-# Consulta de preços do Varejo Fácil
+# Busca Preço (Varejo Fácil)
 
-Aplicação local, somente leitura no Varejo Fácil, para consultar produto e preços pelo EAN e imprimir a etiqueta de preço na Elgin L42 Pro. Ela usa a API do Varejo Fácil:
+Aplicação local, somente leitura no Varejo Fácil, para consultar produto e preços pelo EAN, imprimir a etiqueta de preço na Elgin L42 Pro e controlar a impressão em lote das etiquetas dos produtos que tiveram o preço alterado. Ela usa a API do Varejo Fácil:
 
 1. `GET /api/v1/produto/codigos-auxiliares` para localizar o produto pelo EAN.
 2. `GET /api/v1/produto/produtos/{id}` para obter a descrição.
 3. `GET /api/v1/produto/produtos/{id}/precos` para consultar o preço da loja configurada.
+4. `GET /api/v1/produto/precos` (filtrado pela data do último reajuste) para o módulo de preços alterados.
 
 ## Requisitos
 
-- Node.js 20 ou superior.
+- Node.js 22.13 ou superior (o banco SQLite do módulo de etiquetas vem embutido no Node a partir dessa versão; não precisa instalar nada). Com Node mais antigo, a consulta funciona, mas o módulo de etiquetas fica desligado.
 - Uma conta do Varejo Fácil que possa autenticar na API e tenha permissão de leitura de produtos e preços. Prefira uma conta de serviço somente leitura.
 - Acesso à internet e ao domínio do seu sistema Varejo Fácil.
 
@@ -24,7 +25,7 @@ Abra `http://127.0.0.1:4173`. Faça login com a conta de API na própria página
 
 Por padrão, a aplicação usa o sistema `https://supermercadocarnaubais.varejofacil.com/api` e a loja `1` (CDB SUPERMERCADO). Se precisar alterar isso, defina `VAREJO_API_BASE_URL` e `VAREJO_STORE_ID` no ambiente antes de iniciar.
 
-O servidor escuta somente em `127.0.0.1`, portanto não fica acessível pela rede local. Esta versão não publica dados nem credenciais em outro serviço.
+Por padrão, o servidor escuta somente em `127.0.0.1` (só este computador). Para abrir o Busca Preço e o módulo de etiquetas a partir de outros computadores da loja, defina `HOST=0.0.0.0` no `.env` e acesse `http://<ip-deste-computador>:4173`. Todos usam o mesmo banco, que fica neste computador. Esta versão não publica dados nem credenciais em outro serviço.
 
 ## Preços exibidos
 
@@ -38,9 +39,53 @@ Todos vêm do cadastro de preços da loja (`GET /v1/produto/produtos/{id}/precos
 
 Se houver oferta no preço de atacado (`precoOferta2`), ela aparece como observação no cartão do atacado.
 
+## Tela de consulta
+
+- Título **BUSCA PREÇO** em destaque, campo do código, produto e preços sempre na tela, sem rolagem.
+- Dois padrões de tela, trocados pelo botão discreto **14″ / 19″** no canto superior direito:
+  - **Compacto (14″)**: pensado para 1366 x 768 e 1280 x 720.
+  - **Ampliado (19″)**: pensado para 1440 x 900, 1600 x 900 e 1280 x 1024.
+  Na primeira vez, o sistema sugere o padrão pela resolução do monitor. A escolha fica salva em cada computador. Os tamanhos também se ajustam à largura e à altura reais da janela, e em telas mais quadradas (5:4, 4:3) a oferta vai para cima, ocupando a largura toda.
+- Botão pequeno **Imprimir** ao lado do código do produto: imprime direto, sem prévia, uma etiqueta no modelo certo.
+- Botão **Preços alterados ↗**: abre o módulo de etiquetas em outra aba.
+
+## Módulo de preços alterados (`/etiquetas`)
+
+Para os repositores imprimirem em lote as etiquetas dos produtos que mudaram de preço.
+
+1. Escolha o período (data inicial e final; atalhos Hoje, Ontem e Últimos 7 dias) e clique em **Atualizar consulta**.
+2. O sistema busca no Varejo Fácil os preços da loja cujo **último reajuste do preço 1 (varejo) ou do preço 2 (atacado)** caiu no período e separa em duas filas:
+   - **Fila 1 · Varejo**: só preço de varejo → etiqueta de varejo.
+   - **Fila 2 · Varejo + atacado**: com preço de atacado → etiqueta de atacado (mostra a quantidade mínima).
+3. Cada fila tem seu botão **Imprimir N etiquetas**, que imprime só os pendentes daquela fila. Na hora de imprimir, os preços são consultados de novo; a etiqueta sai com o preço vigente.
+4. O que foi impresso vai para a **fila de controle** e não é impresso de novo. Se o produto mudar de preço outra vez, ele volta como pendente.
+
+### Regras de segurança da impressão
+
+- **Preço zerado, negativo ou ausente nunca é impresso.** Esses produtos aparecem à parte como bloqueados, e a própria rotina de impressão (lote e individual) recusa o produto, mesmo que ele seja enviado.
+- Um produto só é registrado como impresso **depois** que a impressora (ou a fila do sistema) aceitou os dados. Se a impressora falhar, nada é marcado.
+- Clique duplo, dois computadores ao mesmo tempo ou pedido repetido não imprimem em dobro: só uma impressão roda por vez e cada pedido tem um identificador único.
+- A impressão individual da tela de consulta também entra na fila de controle.
+
+### O que fica no banco (`dados/busca-preco.sqlite`)
+
+| Tabela | Conteúdo |
+| --- | --- |
+| `historico_precos` | Cada versão de preço vista de cada produto (varejo, oferta, atacado, quantidade mínima, datas de reajuste) e quando foi vista. Nunca é apagada. Mostra quando e quantas vezes o preço mudou (botão "N×" na lista). |
+| `etiquetas_impressas` | Fila de controle: qual versão de qual produto já foi impressa, quando e em qual lote. |
+| `lotes_impressao` | Cada envio para a impressora, com status (enviando, concluído, falhou, interrompido). |
+
+"Pendentes" não é guardado: é calculado na hora (produtos do período cuja versão de preço ainda não está na fila de controle).
+
+**Limpar fila de impressão** (aba Fila de controle) pede confirmação e só marca os registros como limpos. O histórico de preços e os lotes continuam guardados.
+
+Para mudar o local do banco, use `BANCO_ARQUIVO` no `.env`. Mantenha o banco num disco local: se esta pasta estiver no Google Drive, rode o servidor em **um** computador só (os outros acessam pelo navegador, com `HOST=0.0.0.0`), para o Drive não sincronizar o banco aberto em duas máquinas.
+
+**Limite do Varejo Fácil:** a API guarda só a **data do último reajuste** de cada preço, não a lista de todos os reajustes. Se um produto mudou duas vezes no mesmo período, o Varejo Fácil mostra só o preço atual, e é ele que vai na etiqueta. O histórico de versões é montado por este sistema a cada consulta e impressão, a partir de agora.
+
 ## Etiquetas de preço (Elgin L42 Pro)
 
-Depois de consultar um produto, a tela mostra a prévia da etiqueta e o botão **Imprimir Preço**. O modelo é escolhido sozinho:
+Na tela de consulta, o botão **Imprimir** imprime direto; no módulo de preços alterados, a impressão é em lote por fila. O modelo é escolhido sozinho:
 
 - **Etiqueta de varejo**, para produto sem atacado: nome, preço de varejo grande, código, EAN e data. Com oferta ativa, mostra a faixa "OFERTA", o preço promocional em destaque e o "de R$" do preço normal.
 - **Etiqueta de atacado**, para produto com atacado: nome, preço de varejo (ou a oferta), faixa "ATACADO - A PARTIR DE N UN" e o preço de atacado em destaque.

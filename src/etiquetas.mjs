@@ -365,6 +365,15 @@ function addLabelFooter(items, language, data, W, H, mx, my) {
 
 // Monta a etiqueta a partir do resultado da consulta (varejo-api.mjs → lookup).
 export function buildLabel(product, config, { copies = 1, printedAt = new Date() } = {}) {
+  // Bloqueio absoluto: nenhuma etiqueta sai com preço zerado, negativo ou ausente,
+  // venha a impressão da consulta individual ou do lote.
+  const retail = product.retailPrice;
+  if (typeof retail !== "number" || !Number.isFinite(retail) || retail <= 0) {
+    throw Object.assign(
+      new Error("Produto sem preço de venda válido (R$ 0,00, negativo ou não informado). A etiqueta não foi impressa."),
+      { status: 422, code: "PRECO_INVALIDO" },
+    );
+  }
   const dotsPerMm = config.dpi / 25.4;
   const W = Math.round(config.widthMm * dotsPerMm);
   const H = Math.round(config.heightMm * dotsPerMm);

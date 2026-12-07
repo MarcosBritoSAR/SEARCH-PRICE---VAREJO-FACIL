@@ -4,104 +4,87 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#003BCB">
-    <title>Consulta de Preços | Varejo Fácil</title>
+    <title>Busca Preço</title>
     <link rel="stylesheet" href="/styles.css">
+    <script src="/layout.js"></script>
     <script src="/app.js" defer></script>
   </head>
   <body>
-    <main class="shell">
-      <header class="topbar">
-        <div class="brand-mark" aria-hidden="true">VF</div>
-        <div>
-          <p class="eyebrow">FERRAMENTA LOCAL</p>
-          <h1>Consulta de preços</h1>
+    <div class="app">
+      <header class="masthead">
+        <h1 class="title">BUSCA PREÇO</h1>
+        <div class="tools">
+          <span class="connection" id="connection-status">Desconectado</span>
+          <a class="tool" id="changes-link" href="/etiquetas" target="_blank" rel="noopener"
+            title="Abrir o módulo de preços alterados em uma nova aba">Preços alterados ↗</a>
+          <button class="tool" id="layout-toggle" type="button" title="Trocar o padrão de tela">14″</button>
         </div>
-        <span class="connection" id="connection-status">Desconectado</span>
       </header>
 
-      <section class="panel login-panel" aria-labelledby="login-title">
-        <div class="section-heading">
-          <div>
-            <p class="eyebrow">ACESSO À API</p>
-            <h2 id="login-title">Conectar ao Varejo Fácil</h2>
-          </div>
-          <span class="lock-icon" aria-hidden="true">●</span>
+      <form class="search" id="lookup-form">
+        <label class="visually-hidden" for="barcode">Código de barras</label>
+        <input id="barcode" name="barcode" inputmode="numeric" autocomplete="off"
+          placeholder="Passe o produto no leitor ou digite o código de barras" pattern="[0-9 ]{8,20}" required disabled>
+        <button class="search-button" id="lookup-button" type="submit" disabled>Consultar</button>
+      </form>
+      <p class="message" id="lookup-message" role="status" aria-live="polite"></p>
+
+      <main class="stage">
+        <div class="empty" id="empty-state">
+          <svg viewBox="0 0 64 40" aria-hidden="true"><path d="M4 4v32M10 4v32M14 4v32M20 4v32M26 4v32M29 4v32M35 4v32M41 4v32M44 4v32M50 4v32M56 4v32M60 4v32" /></svg>
+          <p>Aproxime o código de barras do leitor para ver o preço</p>
         </div>
+
+        <article class="result" id="result" hidden aria-live="polite">
+          <div class="product-head">
+            <h2 id="product-description"></h2>
+            <div class="product-meta">
+              <span>EAN <b id="result-barcode"></b></span>
+              <span id="product-code"></span>
+              <button class="print-mini" id="print-button" type="button" title="Imprimir etiqueta deste produto">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 9V3h10v6M7 17H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-2M7 14h10v7H7z"/></svg>
+                <span>Imprimir</span>
+              </button>
+              <span class="print-status" id="print-message" role="status" aria-live="polite"></span>
+            </div>
+          </div>
+
+          <div class="price-grid" id="price-grid">
+            <section class="price-card retail-card">
+              <span class="price-kind">Varejo</span>
+              <strong class="price-value" id="retail-price"></strong>
+              <span class="price-note">Preço unitário</span>
+            </section>
+            <section class="price-card wholesale-card" id="wholesale-card" hidden>
+              <span class="price-kind">Atacado</span>
+              <strong class="price-value" id="wholesale-price"></strong>
+              <span class="price-badge" id="wholesale-min"></span>
+              <span class="price-note" id="wholesale-offer" hidden></span>
+            </section>
+            <section class="price-card offer-card" id="offer-card" hidden>
+              <span class="price-kind"><span class="offer-flag">Oferta</span></span>
+              <strong class="price-value" id="offer-price"></strong>
+              <span class="price-note">Promoção ativa</span>
+            </section>
+          </div>
+          <p class="updated" id="updated-at"></p>
+        </article>
+      </main>
+    </div>
+
+    <div class="overlay" id="login-panel" hidden>
+      <section class="login-card" aria-labelledby="login-title">
+        <h2 id="login-title">Conectar ao Varejo Fácil</h2>
         <p class="muted">Use uma conta com permissão de leitura de produtos e preços. A senha não é salva.</p>
         <form id="login-form" autocomplete="off">
           <label for="username">Usuário da API</label>
           <input id="username" name="username" autocomplete="username" required>
           <label for="password">Senha</label>
           <input id="password" name="password" type="password" autocomplete="current-password" required>
-          <button class="button button-secondary" id="login-button" type="submit">Conectar</button>
+          <button class="search-button" id="login-button" type="submit">Conectar</button>
         </form>
         <p class="message" id="login-message" role="status" aria-live="polite"></p>
       </section>
-
-      <section class="panel lookup-panel" aria-labelledby="lookup-title">
-        <div class="section-heading">
-          <div>
-            <p class="eyebrow">CONSULTA DIRETA</p>
-            <h2 id="lookup-title">Digite ou leia o código</h2>
-          </div>
-          <span class="barcode-icon" aria-hidden="true">▥</span>
-        </div>
-        <form id="lookup-form">
-          <label for="barcode">EAN / código de barras</label>
-          <div class="search-row">
-            <input id="barcode" name="barcode" inputmode="numeric" autocomplete="off"
-              placeholder="Ex.: 7899576000483" pattern="[0-9 ]{8,20}" required disabled>
-            <button class="button button-primary" id="lookup-button" type="submit" disabled>Consultar preço</button>
-          </div>
-          <p class="hint">A consulta busca o produto e o preço atual da loja configurada.</p>
-        </form>
-        <p class="message" id="lookup-message" role="status" aria-live="polite"></p>
-
-        <article class="result" id="result" hidden aria-live="polite">
-          <div class="result-heading">
-            <span class="result-label">PRODUTO ENCONTRADO</span>
-            <span class="product-code" id="product-code"></span>
-          </div>
-          <h3 id="product-description"></h3>
-          <p class="ean-line">EAN <span id="result-barcode"></span></p>
-
-          <div class="price-grid" id="price-grid">
-            <div class="price-card retail-card">
-              <span class="price-kind">Varejo</span>
-              <strong class="price-value" id="retail-price"></strong>
-              <span class="price-note">Preço unitário</span>
-            </div>
-            <div class="price-card wholesale-card" id="wholesale-card" hidden>
-              <span class="price-kind">Atacado</span>
-              <strong class="price-value" id="wholesale-price"></strong>
-              <span class="price-badge" id="wholesale-min"></span>
-              <span class="price-note" id="wholesale-offer" hidden></span>
-            </div>
-            <div class="price-card offer-card" id="offer-card" hidden>
-              <span class="price-kind"><span class="offer-flag">Oferta</span></span>
-              <strong class="price-value" id="offer-price"></strong>
-              <span class="price-note">Promoção ativa</span>
-            </div>
-          </div>
-          <p class="updated" id="updated-at"></p>
-
-          <section class="print-box" aria-labelledby="print-title">
-            <div class="print-preview" id="label-preview" aria-hidden="true"></div>
-            <div class="print-controls">
-              <p class="eyebrow" id="print-title">ETIQUETA</p>
-              <p class="label-model" id="label-model"></p>
-              <div class="print-row">
-                <label class="copies-label" for="copies">Cópias</label>
-                <input id="copies" type="number" min="1" max="99" value="1" inputmode="numeric">
-                <button class="button button-print" id="print-button" type="button">Imprimir Preço</button>
-              </div>
-              <p class="message" id="print-message" role="status" aria-live="polite"></p>
-            </div>
-          </section>
-        </article>
-      </section>
-
-      <footer>Consulta somente leitura · Conexão local e segura</footer>
-    </main>
+    </div>
   </body>
 </html>

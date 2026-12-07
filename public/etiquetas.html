@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#003BCB">
+    <title>Preços alterados · Busca Preço</title>
+    <link rel="stylesheet" href="/etiquetas.css">
+    <script src="/etiquetas.js" defer></script>
+  </head>
+  <body>
+    <header class="masthead">
+      <div>
+        <p class="kicker">BUSCA PREÇO</p>
+        <h1>Preços alterados e etiquetas</h1>
+      </div>
+      <span class="pill" id="printer-status">Impressora…</span>
+    </header>
+
+    <main class="page">
+      <section class="filters" aria-label="Período">
+        <form id="period-form" class="period">
+          <label>Data inicial <input type="date" id="date-from" required></label>
+          <label>Data final <input type="date" id="date-to" required></label>
+          <button class="button primary" id="refresh-button" type="submit">Atualizar consulta</button>
+          <div class="quick">
+            <button type="button" class="chip" data-range="0">Hoje</button>
+            <button type="button" class="chip" data-range="1">Ontem</button>
+            <button type="button" class="chip" data-range="7">Últimos 7 dias</button>
+          </div>
+        </form>
+        <p class="status" id="consult-status" role="status" aria-live="polite"></p>
+      </section>
+
+      <section class="summary" id="summary" hidden>
+        <div><strong id="sum-found">0</strong><span>com preço alterado</span></div>
+        <div class="is-pending"><strong id="sum-pending">0</strong><span>pendentes de impressão</span></div>
+        <div><strong id="sum-printed">0</strong><span>já impressos</span></div>
+        <div class="is-blocked"><strong id="sum-blocked">0</strong><span>bloqueados (preço zerado)</span></div>
+      </section>
+
+      <nav class="tabs" role="tablist">
+        <button class="tab is-active" role="tab" data-tab="queues" aria-selected="true">Filas de impressão</button>
+        <button class="tab" role="tab" data-tab="control" aria-selected="false">Fila de controle · já impressos</button>
+      </nav>
+
+      <section class="tab-panel" id="tab-queues">
+        <div class="queues">
+          <article class="queue" data-queue="varejo">
+            <header class="queue-head">
+              <div>
+                <p class="kicker">FILA 1</p>
+                <h2>Varejo</h2>
+                <p class="hint">Só preço de varejo · etiqueta de varejo</p>
+              </div>
+              <button class="button print" type="button" data-print="varejo" disabled>Imprimir</button>
+            </header>
+            <p class="queue-result" data-result="varejo" role="status" aria-live="polite"></p>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Produto</th><th class="num">Varejo</th><th>Reajuste</th><th class="num">Alterações</th></tr></thead>
+                <tbody data-pending="varejo"></tbody>
+              </table>
+            </div>
+            <details class="printed">
+              <summary>Já impressos neste período (<span data-printed-count="varejo">0</span>)</summary>
+              <table>
+                <thead><tr><th>Produto</th><th class="num">Varejo</th><th>Impresso em</th></tr></thead>
+                <tbody data-printed="varejo"></tbody>
+              </table>
+            </details>
+          </article>
+
+          <article class="queue" data-queue="atacado">
+            <header class="queue-head">
+              <div>
+                <p class="kicker">FILA 2</p>
+                <h2>Varejo + atacado</h2>
+                <p class="hint">Varejo e atacado · etiqueta de atacado</p>
+              </div>
+              <button class="button print" type="button" data-print="atacado" disabled>Imprimir</button>
+            </header>
+            <p class="queue-result" data-result="atacado" role="status" aria-live="polite"></p>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Produto</th><th class="num">Varejo</th><th class="num">Atacado</th><th>Qtd. mínima</th><th>Reajuste</th><th class="num">Alterações</th></tr></thead>
+                <tbody data-pending="atacado"></tbody>
+              </table>
+            </div>
+            <details class="printed">
+              <summary>Já impressos neste período (<span data-printed-count="atacado">0</span>)</summary>
+              <table>
+                <thead><tr><th>Produto</th><th class="num">Atacado</th><th>Qtd. mínima</th><th>Impresso em</th></tr></thead>
+                <tbody data-printed="atacado"></tbody>
+              </table>
+            </details>
+          </article>
+        </div>
+
+        <article class="blocked" id="blocked-section" hidden>
+          <h2>Não serão impressos · preço de venda inválido</h2>
+          <p class="hint">Produtos com preço zerado, negativo ou sem preço (ex.: cadastro novo). A impressão é bloqueada também no servidor.</p>
+          <table>
+            <thead><tr><th>Produto</th><th>Motivo</th><th>Reajuste</th></tr></thead>
+            <tbody id="blocked-body"></tbody>
+          </table>
+        </article>
+      </section>
+
+      <section class="tab-panel" id="tab-control" hidden>
+        <article class="control">
+          <header class="queue-head">
+            <div>
+              <h2>Fila de controle</h2>
+              <p class="hint" id="control-summary">Produtos cuja etiqueta já foi impressa com o preço atual.</p>
+            </div>
+            <button class="button subtle danger" id="clear-button" type="button">LIMPAR FILA DE IMPRESSÃO</button>
+          </header>
+          <p class="queue-result" id="control-result" role="status" aria-live="polite"></p>
+          <div class="table-wrap tall">
+            <table>
+              <thead><tr><th>Produto</th><th>Etiqueta</th><th class="num">Varejo</th><th class="num">Atacado</th><th>Impresso em</th><th>Origem</th></tr></thead>
+              <tbody id="control-body"></tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+    </main>
+
+    <div class="modal" id="confirm-modal" hidden>
+      <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+        <h2 id="confirm-title">Limpar fila de impressão</h2>
+        <p id="confirm-text">Tem certeza de que deseja limpar o histórico de produtos impressos? Essa operação permitirá que os produtos anteriormente impressos voltem a aparecer como pendentes de impressão.</p>
+        <p class="hint">O histórico de alterações de preço dos produtos não é apagado.</p>
+        <div class="dialog-actions">
+          <button class="button" id="confirm-cancel" type="button">Cancelar</button>
+          <button class="button danger" id="confirm-ok" type="button">Confirmar</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal" id="history-modal" hidden>
+      <div class="dialog wide" role="dialog" aria-modal="true" aria-labelledby="history-title">
+        <h2 id="history-title">Histórico de preços</h2>
+        <p class="hint">Versões de preço registradas por este sistema a cada consulta (o Varejo Fácil guarda só a data do último reajuste).</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Visto pela 1ª vez</th><th class="num">Varejo</th><th class="num">Oferta</th><th class="num">Atacado</th><th>Qtd. mín.</th><th>Reajuste varejo</th><th>Reajuste atacado</th><th>Etiqueta impressa</th></tr></thead>
+            <tbody id="history-body"></tbody>
+          </table>
+        </div>
+        <div class="dialog-actions">
+          <button class="button" id="history-close" type="button">Fechar</button>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>

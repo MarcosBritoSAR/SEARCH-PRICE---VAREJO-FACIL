@@ -131,3 +131,58 @@ test("logs in automatically with stored credentials and again after the session 
   assert.equal(logins, 2);
   assert.equal(result.salePrice, 3);
 });
+
+test("lists store prices changed in the period, across pages, filtering locally too", async () => {
+  const queries = [];
+  const all = [
+    { lojaId: 1, produtoId: 1, precoVenda1: 5, dataUltimoReajustePreco1: "2026-12-07" },
+    { lojaId: 1, produtoId: 2, precoVenda1: 6, dataUltimoReajustePreco1: "2026-01-01", dataUltimoReajustePreco2: "2026-12-07" },
+    { lojaId: 1, produtoId: 3, precoVenda1: 7, dataUltimoReajustePreco1: "2026-11-30" },
+    { lojaId: 2, produtoId: 4, precoVenda1: 8, dataUltimoReajustePreco1: "2026-12-07" },
+  ];
+  const fetchImpl = async (input) => {
+    const url = new URL(input);
+    if (url.pathname.endsWith("/auth")) return Response.json({ accessToken: "t" });
+    if (url.pathname.endsWith("/v1/produto/precos")) {
+      queries.push(url.searchParams.get("q"));
+      const start = Number(url.searchParams.get("start"));
+      const count = Number(url.searchParams.get("count"));
+      return Response.json({ start, count, total: all.length, items: all.slice(start, start + count) });
+    }
+    throw new Error(`Unexpected ${url.pathname}`);
+  };
+  const api = new VarejoApiClient({ apiBaseUrl: "https://example.test/api", storeId: 1, fetchImpl });
+  api.setCredentials("u", "p");
+  const original = api.listAll.bind(api);
+  api.listAll = (path, q, op) => original(path, q, op, { pageSize: 2 });
+  const result = await api.listPriceChanges("2026-12-07", "2026-12-07");
+  assert.deepEqual(result.map((p) => p.produtoId), [1, 2]);
+  assert.equal(queries[0], "lojaId==1;(dataUltimoReajustePreco1=ge=2026-12-07;dataUltimoReajustePreco1=le=2026-12-07,dataUltimoReajustePreco2=ge=2026-12-07;dataUltimoReajustePreco2=le=2026-12-07)");
+  assert.equal(queries.length, 2); // duas páginas
+});
+
+test("falls back to one query per date field when the API rejects the OR filter", async () => {
+  const queries = [];
+  const fetchImpl = async (input) => {
+    const url = new URL(input);
+    if (url.pathname.endsWith("/auth")) return Response.json({ accessToken: "t" });
+    const q = url.searchParams.get("q");
+    queries.push(q);
+    if (q.includes(",")) return new Response("bad", { status: 400 });
+    const items = q.includes("Preco1")
+      ? [{ lojaId: 1, produtoId: 1, precoVenda1: 5, dataUltimoReajustePreco1: "2026-12-07" }]
+      : [{ lojaId: 1, produtoId: 1, precoVenda1: 5, dataUltimoReajustePreco1: "2026-12-07", dataUltimoReajustePreco2: "2026-12-07" }];
+    return Response.json({ start: 0, count: 200, total: items.length, items });
+  };
+  const api = new VarejoApiClient({ apiBaseUrl: "https://example.test/api", storeId: 1, fetchImpl });
+  api.setCredentials("u", "p");
+  const result = await api.listPriceChanges("2026-12-07", "2026-12-07");
+  assert.equal(result.length, 1);
+  assert.equal(queries.length, 3);
+});
+
+test("rejects invalid periods", async () => {
+  const api = new VarejoApiClient({ apiBaseUrl: "https://example.test/api", storeId: 1, fetchImpl: async () => Response.json({}) });
+  await assert.rejects(api.listPriceChanges("07/12/2026", "2026-12-07"), /Data inicial inválida/);
+  await assert.rejects(api.listPriceChanges("2026-12-08", "2026-12-07"), /maior que a data final/);
+});

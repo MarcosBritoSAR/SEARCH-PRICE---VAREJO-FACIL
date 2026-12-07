@@ -1,15 +1,26 @@
-const loginForm = document.querySelector("#login-form");
 const lookupForm = document.querySelector("#lookup-form");
+const loginForm = document.querySelector("#login-form");
+const loginPanel = document.querySelector("#login-panel");
 const loginButton = document.querySelector("#login-button");
 const lookupButton = document.querySelector("#lookup-button");
 const connectionStatus = document.querySelector("#connection-status");
 const loginMessage = document.querySelector("#login-message");
 const lookupMessage = document.querySelector("#lookup-message");
+const barcodeInput = document.querySelector("#barcode");
 const result = document.querySelector("#result");
+const emptyState = document.querySelector("#empty-state");
+const printButton = document.querySelector("#print-button");
+const printMessage = document.querySelector("#print-message");
+const layoutToggle = document.querySelector("#layout-toggle");
 
-function setMessage(element, message, kind = "") {
+let autoLogin = false;
+let printer = null;
+let currentBarcode = null;
+let printMessageTimer = null;
+
+function setMessage(element, message, kind = "", baseClass = "message") {
   element.textContent = message;
-  element.className = `message ${kind}`.trim();
+  element.className = `${baseClass} ${kind}`.trim();
 }
 
 async function postJson(path, payload) {
@@ -23,14 +34,31 @@ async function postJson(path, payload) {
   return data;
 }
 
-let autoLogin = false;
-const barcodeInput = document.querySelector("#barcode");
+// ---------- padrão de tela (14″ / 19″) ----------
+
+function renderLayoutToggle() {
+  const mode = window.buscaPrecoLayout.mode;
+  layoutToggle.textContent = mode === "ampliado" ? "19″" : "14″";
+  layoutToggle.title = mode === "ampliado"
+    ? "Padrão ampliado (monitor de 19″). Clique para o compacto (14″)."
+    : "Padrão compacto (monitor de 14″). Clique para o ampliado (19″).";
+}
+
+layoutToggle.addEventListener("click", () => {
+  window.buscaPrecoLayout.set(window.buscaPrecoLayout.mode === "ampliado" ? "compacto" : "ampliado");
+  renderLayoutToggle();
+  if (!barcodeInput.disabled) barcodeInput.focus();
+});
+renderLayoutToggle();
+
+// ---------- conexão ----------
 
 function setConnected(connected) {
   connectionStatus.textContent = connected ? "Conectado" : "Desconectado";
   connectionStatus.classList.toggle("is-connected", connected);
   barcodeInput.disabled = !connected;
   lookupButton.disabled = !connected;
+  loginPanel.hidden = connected || autoLogin;
   if (connected) barcodeInput.focus();
 }
 
@@ -46,14 +74,9 @@ async function checkStatus() {
     const status = await response.json();
     autoLogin = status.autoLogin;
     printer = status.printer ?? null;
-    if (autoLogin) {
-      document.querySelector(".login-panel").hidden = true;
-      setConnected(true);
-    } else if (status.authenticated) {
-      setConnected(true);
-    }
+    setConnected(Boolean(autoLogin || status.authenticated));
   } catch {
-    // Servidor indisponível: mantém a tela de login.
+    loginPanel.hidden = false;
   }
 }
 
@@ -68,8 +91,8 @@ loginForm.addEventListener("submit", async (event) => {
       password: document.querySelector("#password").value,
     });
     document.querySelector("#password").value = "";
+    setMessage(loginMessage, "");
     setConnected(true);
-    setMessage(loginMessage, "Conexão estabelecida. As consultas são somente leitura.", "success");
   } catch (error) {
     setMessage(loginMessage, error.message, "error");
   } finally {
@@ -77,19 +100,16 @@ loginForm.addEventListener("submit", async (event) => {
   }
 });
 
-const printButton = document.querySelector("#print-button");
-const printMessage = document.querySelector("#print-message");
-const copiesInput = document.querySelector("#copies");
-let currentBarcode = null;
-let printer = null;
+// ---------- exibição do produto ----------
 
 // "R$" pequeno + valor grande, com o mesmo formato do Varejo Fácil (2 casas).
+const priceFormat = new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
 function renderPrice(element, value) {
-  const number = new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
   const currency = document.createElement("span");
   currency.className = "currency";
   currency.textContent = "R$";
-  element.replaceChildren(currency, document.createTextNode(number));
+  element.replaceChildren(currency, document.createTextNode(priceFormat.format(value)));
 }
 
 function formatQuantity(value, unit) {
@@ -98,7 +118,7 @@ function formatQuantity(value, unit) {
 }
 
 function formatUpdatedAt(value) {
-  if (!value) return "Data de atualização não informada pela API";
+  if (!value) return "";
   // A API manda só a data (AAAA-MM-DD); lê como data local para não voltar um dia.
   const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
   const date = dateOnly ? new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3])) : new Date(value);
@@ -109,9 +129,9 @@ function formatUpdatedAt(value) {
 
 function showProduct(data) {
   currentBarcode = data.barcode;
-  document.querySelector("#product-code").textContent = `Código ${data.productId}`;
   document.querySelector("#product-description").textContent = data.description || "Descrição não informada";
   document.querySelector("#result-barcode").textContent = data.barcode;
+  document.querySelector("#product-code").textContent = `Código ${data.productId}`;
 
   renderPrice(document.querySelector("#retail-price"), data.retailPrice ?? data.salePrice);
 
@@ -123,7 +143,7 @@ function showProduct(data) {
     const wholesaleOffer = document.querySelector("#wholesale-offer");
     wholesaleOffer.hidden = !data.wholesale.offerPrice;
     if (data.wholesale.offerPrice) {
-      wholesaleOffer.textContent = `Oferta no atacado: R$ ${new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 2 }).format(data.wholesale.offerPrice)}`;
+      wholesaleOffer.textContent = `Oferta no atacado: R$ ${priceFormat.format(data.wholesale.offerPrice)}`;
     }
   }
 
@@ -131,59 +151,68 @@ function showProduct(data) {
   offerCard.hidden = !data.offer;
   if (data.offer) renderPrice(document.querySelector("#offer-price"), data.offer.price);
 
+  // Distribuição dos cartões conforme os preços existentes (r=varejo, a=atacado, o=oferta).
+  document.querySelector("#price-grid").dataset.cards = `r${data.wholesale ? "a" : ""}${data.offer ? "o" : ""}`;
   document.querySelector("#updated-at").textContent = formatUpdatedAt(data.updatedAt);
 
-  // Etiqueta escolhida automaticamente pelo servidor conforme a condição comercial.
-  const preview = document.querySelector("#label-preview");
-  preview.replaceChildren();
-  if (data.label?.svg) {
-    const svg = new DOMParser().parseFromString(data.label.svg, "image/svg+xml").documentElement;
-    preview.append(document.importNode(svg, true));
-  }
-  document.querySelector("#label-model").textContent = data.label
-    ? `${data.label.modelName} (selecionada automaticamente)`
-    : "";
-  copiesInput.value = "1";
+  const modelName = data.label?.modelName ? data.label.modelName.toLowerCase() : "etiqueta";
+  printButton.title = `Imprimir ${modelName} deste produto`;
+  setPrintStatus("");
   updatePrintAvailability();
+
+  emptyState.hidden = true;
+  result.hidden = false;
+}
+
+function setPrintStatus(message, kind = "") {
+  clearTimeout(printMessageTimer);
+  setMessage(printMessage, message, kind, "print-status");
+  if (message && kind === "success") {
+    printMessageTimer = setTimeout(() => setMessage(printMessage, "", "", "print-status"), 6000);
+  }
 }
 
 function updatePrintAvailability() {
   const ready = Boolean(printer?.ready);
   printButton.disabled = !ready || !currentBarcode;
-  copiesInput.disabled = !ready;
-  setMessage(printMessage, ready ? `${printer.description} · ${printer.size}` : (printer?.problem ?? ""), ready ? "" : "error");
+  if (!ready) printButton.title = printer?.problem ?? "Impressora não configurada";
 }
 
+// ---------- impressão direta (sem prévia) ----------
+
+let printing = false;
 printButton.addEventListener("click", async () => {
-  if (!currentBarcode) return;
+  if (!currentBarcode || printing) return;
+  printing = true;
   printButton.disabled = true;
-  setMessage(printMessage, "Enviando etiqueta para a impressora...");
+  setPrintStatus("Imprimindo...");
   try {
-    const data = await postJson("/api/print", { barcode: currentBarcode, copies: Number(copiesInput.value) || 1 });
-    const copiesText = data.copies > 1 ? `${data.copies} etiquetas enviadas` : "Etiqueta enviada";
-    setMessage(printMessage, `${copiesText} (${data.modelName.toLowerCase()}) para ${data.printer}.`, "success");
+    const data = await postJson("/api/print", { barcode: currentBarcode, copies: 1 });
+    setPrintStatus(`${data.modelName} enviada`, "success");
   } catch (error) {
-    setMessage(printMessage, error.message, "error");
+    setPrintStatus(error.message, "error");
   } finally {
-    printButton.disabled = !printer?.ready;
+    printing = false;
+    updatePrintAvailability();
     if (!barcodeInput.disabled) barcodeInput.focus();
   }
 });
 
+// ---------- consulta ----------
+
 lookupForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   lookupButton.disabled = true;
-  result.hidden = true;
-  setMessage(lookupMessage, "Consultando o Varejo Fácil...");
+  setMessage(lookupMessage, "Consultando...");
 
   try {
-    const data = await postJson("/api/lookup", {
-      barcode: document.querySelector("#barcode").value,
-    });
+    const data = await postJson("/api/lookup", { barcode: barcodeInput.value });
     showProduct(data);
-    result.hidden = false;
     setMessage(lookupMessage, "");
   } catch (error) {
+    result.hidden = true;
+    emptyState.hidden = false;
+    currentBarcode = null;
     setMessage(lookupMessage, error.message, "error");
     if (!autoLogin && (error.message.includes("Conecte-se") || error.message.includes("recusou a autenticação"))) {
       setConnected(false);
@@ -196,7 +225,7 @@ lookupForm.addEventListener("submit", async (event) => {
 
 // Clicar em qualquer lugar da tela devolve o foco ao campo do código.
 document.addEventListener("click", (event) => {
-  if (!event.target.closest("input, button") && !barcodeInput.disabled) barcodeInput.focus();
+  if (!event.target.closest("input, button, a") && !barcodeInput.disabled) barcodeInput.focus();
 });
 
 checkStatus();

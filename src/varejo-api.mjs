@@ -41,6 +41,7 @@ async function parseJson(response, operation) {
         : `A API do Varejo Fácil respondeu com HTTP ${response.status} em ${operation}.`,
     );
     error.status = response.status === 401 ? 401 : 502;
+    error.apiStatus = response.status;
     throw error;
   }
 
@@ -83,6 +84,69 @@ export function describePrices(price) {
     salePrice: retailPrice,
     offerPrice: offerPrice ?? 0,
   };
+}
+
+// Preço de venda válido para etiqueta: número finito e maior que zero.
+// Produto recém-cadastrado costuma aparecer com preço 0 — nunca imprimir.
+export function isValidSalePrice(value) {
+  return positive(value);
+}
+
+// Identifica uma "versão" do preço do produto: muda sempre que algum valor que
+// vai na etiqueta muda, ou quando o Varejo Fácil registra um novo reajuste.
+// Produto 123 impresso a R$ 10,00 e depois reajustado para R$ 12,00 gera outra
+// versão e volta a ficar pendente.
+export function priceVersionKey(price) {
+  const n = (value) => (typeof value === "number" && Number.isFinite(value) ? String(value) : "-");
+  return [
+    `v1=${n(price.precoVenda1)}`,
+    `o1=${n(price.precoOferta1)}`,
+    `v2=${n(price.precoVenda2)}`,
+    `q2=${n(price.quantidadeMinimaPreco2)}`,
+    `o2=${n(price.precoOferta2)}`,
+    `d1=${price.dataUltimoReajustePreco1 ?? "-"}`,
+    `d2=${price.dataUltimoReajustePreco2 ?? "-"}`,
+  ].join("|");
+}
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+export function assertIsoDate(value, label) {
+  if (typeof value !== "string" || !ISO_DATE.test(value) || Number.isNaN(Date.parse(`${value}T00:00:00Z`))) {
+    throw Object.assign(new Error(`${label} inválida. Use o formato AAAA-MM-DD.`), { status: 400 });
+  }
+  return value;
+}
+
+// A API devolve datas como "AAAA-MM-DD" (às vezes com hora); compara só a data.
+function dateOnly(value) {
+  return typeof value === "string" ? value.slice(0, 10) : null;
+}
+
+export function changedWithin(price, from, to) {
+  return [price.dataUltimoReajustePreco1, price.dataUltimoReajustePreco2]
+    .map(dateOnly)
+    .some((date) => date && date >= from && date <= to);
+}
+
+async function mapLimit(items, limit, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      results[index] = await fn(items[index], index);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+function chunk(items, size) {
+  const out = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
 }
 
 export class VarejoApiClient {
@@ -204,6 +268,137 @@ export class VarejoApiClient {
     }
   }
 
+  // Percorre todas as páginas de um endpoint de lista do Varejo Fácil.
+  async listAll(path, q, operation, { pageSize = 200, maxItems = 50_000 } = {}) {
+    const items = [];
+    for (let start = 0; ; start += pageSize) {
+      const params = new URLSearchParams({ start: String(start), count: String(pageSize) });
+      if (q) params.set("q", q);
+      const page = await this.request(`${path}?${params}`, operation);
+      const pageItems = Array.isArray(page) ? page : (page?.items ?? []);
+      items.push(...pageItems);
+      const total = Number(page?.total);
+      if (!pageItems.length || pageItems.length < pageSize || (Number.isFinite(total) && items.length >= total)) break;
+      if (items.length >= maxItems) {
+        throw Object.assign(new Error("A consulta retornou registros demais. Reduza o período."), { status: 413 });
+      }
+    }
+    return items;
+  }
+
+  // Preços da loja cujo último reajuste do preço 1 (varejo) ou do preço 2
+  // (atacado) caiu dentro do período. É o histórico de reajustes que o
+  // Varejo Fácil mantém no cadastro de preços.
+  async listPriceChanges(from, to) {
+    assertIsoDate(from, "Data inicial");
+    assertIsoDate(to, "Data final");
+    if (from > to) throw Object.assign(new Error("A data inicial é maior que a data final."), { status: 400 });
+
+    const range = (field) => `${field}=ge=${from};${field}=le=${to}`;
+    const store = `lojaId==${this.storeId}`;
+    let items;
+    try {
+      items = await this.listAll(
+        "/v1/produto/precos",
+        `${store};(${range("dataUltimoReajustePreco1")},${range("dataUltimoReajustePreco2")})`,
+        "consulta de preços alterados",
+      );
+    } catch (error) {
+      if (error.apiStatus !== 400) throw error;
+      // Se a API não aceitar o "OU" entre os dois campos, consulta um por vez.
+      const [first, second] = await Promise.all([
+        this.listAll("/v1/produto/precos", `${store};${range("dataUltimoReajustePreco1")}`, "consulta de preços alterados"),
+        this.listAll("/v1/produto/precos", `${store};${range("dataUltimoReajustePreco2")}`, "consulta de preços alterados"),
+      ]);
+      items = [...first, ...second];
+    }
+
+    // Confere o filtro aqui também (loja e período) e elimina repetidos.
+    const byProduct = new Map();
+    for (const price of items) {
+      if (Number(price.lojaId) !== this.storeId || !Number.isInteger(price.produtoId)) continue;
+      if (!changedWithin(price, from, to)) continue;
+      byProduct.set(price.produtoId, price);
+    }
+    return [...byProduct.values()];
+  }
+
+  // Busca vários registros por ID em lote (id=in=(...)); se a API recusar o
+  // lote, cai para uma chamada por produto, com poucas em paralelo.
+  async fetchMany(ids, { batch, single }) {
+    const unique = [...new Set(ids)];
+    const found = new Map();
+    for (const group of chunk(unique, 50)) {
+      try {
+        for (const [id, value] of await batch(group)) found.set(id, value);
+      } catch (error) {
+        if (error.apiStatus !== 400) throw error;
+        await mapLimit(group, 6, async (id) => {
+          try {
+            const value = await single(id);
+            if (value !== undefined && value !== null) found.set(id, value);
+          } catch (inner) {
+            if (inner.apiStatus !== 404) throw inner;
+          }
+        });
+      }
+    }
+    return found;
+  }
+
+  fetchProducts(ids) {
+    return this.fetchMany(ids, {
+      batch: async (group) => {
+        const list = await this.listAll("/v1/produto/produtos", `id=in=(${group.join(",")})`, "dados dos produtos");
+        return list.map((product) => [product.id, product]);
+      },
+      single: (id) => this.request(`/v1/produto/produtos/${id}`, "dados do produto"),
+    });
+  }
+
+  // EAN principal de cada produto (prefere o tipo EAN; senão o primeiro código).
+  fetchBarcodes(ids) {
+    const pick = (codes) => (codes.find((code) => code.tipo === "EAN") ?? codes[0])?.id ?? null;
+    return this.fetchMany(ids, {
+      batch: async (group) => {
+        const list = await this.listAll(
+          "/v1/produto/codigos-auxiliares",
+          `produtoId=in=(${group.join(",")})`,
+          "códigos de barras",
+        );
+        const byProduct = new Map();
+        for (const code of list) {
+          if (!byProduct.has(code.produtoId)) byProduct.set(code.produtoId, []);
+          byProduct.get(code.produtoId).push(code);
+        }
+        return [...byProduct].map(([id, codes]) => [id, pick(codes)]);
+      },
+      single: async (id) => {
+        const list = await this.listAll("/v1/produto/codigos-auxiliares", `produtoId==${id}`, "códigos de barras");
+        return pick(list);
+      },
+    });
+  }
+
+  // Preço atual da loja para vários produtos (usado na hora de imprimir).
+  fetchStorePrices(ids) {
+    const ofStore = (list) => list.filter((price) => Number(price.lojaId) === this.storeId);
+    return this.fetchMany(ids, {
+      batch: async (group) => {
+        const list = await this.listAll(
+          "/v1/produto/precos",
+          `lojaId==${this.storeId};produtoId=in=(${group.join(",")})`,
+          "preços atuais",
+        );
+        return ofStore(list).map((price) => [price.produtoId, price]);
+      },
+      single: async (id) => {
+        const prices = await this.request(`/v1/produto/produtos/${id}/precos`, "preços do produto");
+        return ofStore(Array.isArray(prices) ? prices : (prices?.items ?? []))[0] ?? null;
+      },
+    });
+  }
+
   async lookup(value) {
     const candidates = barcodeCandidates(value);
     let matches = [];
@@ -246,7 +441,7 @@ export class VarejoApiClient {
       throw Object.assign(new Error("A API não retornou o preço de venda esperado."), { status: 502 });
     }
 
-    return {
+    const result = {
       barcode: String(value).replace(/\s+/g, ""),
       normalizedBarcode: barcode,
       productId,
@@ -256,6 +451,11 @@ export class VarejoApiClient {
       ...describePrices(price),
       updatedAt: price.dataUltimoReajustePreco1 ?? null,
       storeId: price.lojaId,
+      priceVersion: priceVersionKey(price),
     };
+    // Registro bruto do preço, só para uso interno do servidor (histórico).
+    // Não vai para a tela: tem custo e margem.
+    Object.defineProperty(result, "rawPrice", { value: price, enumerable: false });
+    return result;
   }
 }
