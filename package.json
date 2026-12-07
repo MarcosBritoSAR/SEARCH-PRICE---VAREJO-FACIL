@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test"
+    "test": "node --test",
+    "impressoras": "node scripts/listar-impressoras.mjs"
   },
   "engines": {
     "node": ">=20"

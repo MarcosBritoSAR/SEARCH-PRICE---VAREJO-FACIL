@@ -1,6 +1,6 @@
 # Consulta de preços do Varejo Fácil
 
-Aplicação local, somente leitura, para consultar produto e preço pelo EAN. Ela usa a API do Varejo Fácil:
+Aplicação local, somente leitura no Varejo Fácil, para consultar produto e preços pelo EAN e imprimir a etiqueta de preço na Elgin L42 Pro. Ela usa a API do Varejo Fácil:
 
 1. `GET /api/v1/produto/codigos-auxiliares` para localizar o produto pelo EAN.
 2. `GET /api/v1/produto/produtos/{id}` para obter a descrição.
@@ -25,6 +25,41 @@ Abra `http://127.0.0.1:4173`. Faça login com a conta de API na própria página
 Por padrão, a aplicação usa o sistema `https://supermercadocarnaubais.varejofacil.com/api` e a loja `1` (CDB SUPERMERCADO). Se precisar alterar isso, defina `VAREJO_API_BASE_URL` e `VAREJO_STORE_ID` no ambiente antes de iniciar.
 
 O servidor escuta somente em `127.0.0.1`, portanto não fica acessível pela rede local. Esta versão não publica dados nem credenciais em outro serviço.
+
+## Preços exibidos
+
+Todos vêm do cadastro de preços da loja (`GET /v1/produto/produtos/{id}/precos`), sem arredondar nem calcular nada:
+
+| Na tela | Campo no Varejo Fácil | Quando aparece |
+| --- | --- | --- |
+| Varejo | `precoVenda1` | sempre |
+| Atacado + "a partir de N" | `precoVenda2` e `quantidadeMinimaPreco2` | quando os dois estão cadastrados e o preço 2 é menor que o de varejo |
+| Oferta | `precoOferta1` | quando é maior que zero (promoção ativa) |
+
+Se houver oferta no preço de atacado (`precoOferta2`), ela aparece como observação no cartão do atacado.
+
+## Etiquetas de preço (Elgin L42 Pro)
+
+Depois de consultar um produto, a tela mostra a prévia da etiqueta e o botão **Imprimir Preço**. O modelo é escolhido sozinho:
+
+- **Etiqueta de varejo**, para produto sem atacado: nome, preço de varejo grande, código, EAN e data. Com oferta ativa, mostra a faixa "OFERTA", o preço promocional em destaque e o "de R$" do preço normal.
+- **Etiqueta de atacado**, para produto com atacado: nome, preço de varejo (ou a oferta), faixa "ATACADO - A PARTIR DE N UN" e o preço de atacado em destaque.
+
+Ao clicar em imprimir, o servidor consulta o produto de novo no Varejo Fácil e monta a etiqueta com o preço daquele momento.
+
+### Como o sistema fala com a impressora
+
+A L42 Pro reconhece sozinha as linguagens EPL, ZPL, PPLA e PPLB. O sistema manda os comandos em **EPL** (aceito por todos os firmwares da L42 Pro) direto para a impressora, em modo "cru" (RAW), sem passar pelo desenho do driver. ZPL também está disponível (`ETIQUETA_LINGUAGEM=ZPL`), mas só funciona nos firmwares mais novos.
+
+Configure no `.env` conforme a ligação da impressora:
+
+- **Cabo de rede (L42 Pro Full):** `IMPRESSORA_IP=<ip da impressora>`. Não precisa instalar driver. A porta padrão é 9100.
+- **USB no Mac:** ligue a impressora, vá em Ajustes do Sistema → Impressoras e Scanners → Adicionar, e escolha a Elgin L42 Pro (se pedir driver, use "Impressora PostScript Genérica"; o sistema não usa o driver). Rode `npm run impressoras`, copie o nome da fila e coloque em `IMPRESSORA_NOME`.
+- **USB no Windows:** instale o driver da Elgin L42 Pro, abra Propriedades da impressora → Compartilhamento, compartilhe com um nome curto (ex.: `ELGIN`) e coloque esse nome em `IMPRESSORA_NOME`.
+
+Depois, informe as medidas do rolo em uso (`ETIQUETA_LARGURA_MM`, `ETIQUETA_ALTURA_MM`, `ETIQUETA_ESPACO_MM`; padrão 60 x 40 mm com 3 mm de espaço). Se a etiqueta sair deslocada ou pulando, calibre o sensor da impressora (utilitário da Elgin, opção "Calibrar sensor de etiquetas").
+
+Para testar sem impressora: `IMPRESSORA_MODO=arquivo` e `IMPRESSORA_ARQUIVO=etiqueta-teste.prn`; os comandos são gravados no arquivo.
 
 ## Modo terminal de consulta (sem login na tela)
 

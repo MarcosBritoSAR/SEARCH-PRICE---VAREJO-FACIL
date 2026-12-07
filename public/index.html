@@ -64,17 +64,40 @@
           </div>
           <h3 id="product-description"></h3>
           <p class="ean-line">EAN <span id="result-barcode"></span></p>
-          <div class="price-grid">
-            <div class="price-tile">
-              <span>Preço de venda</span>
-              <strong id="sale-price"></strong>
+
+          <div class="price-grid" id="price-grid">
+            <div class="price-card retail-card">
+              <span class="price-kind">Varejo</span>
+              <strong class="price-value" id="retail-price"></strong>
+              <span class="price-note">Preço unitário</span>
             </div>
-            <div class="price-tile offer-tile">
-              <span>Preço de oferta</span>
-              <strong id="offer-price"></strong>
+            <div class="price-card wholesale-card" id="wholesale-card" hidden>
+              <span class="price-kind">Atacado</span>
+              <strong class="price-value" id="wholesale-price"></strong>
+              <span class="price-badge" id="wholesale-min"></span>
+              <span class="price-note" id="wholesale-offer" hidden></span>
+            </div>
+            <div class="price-card offer-card" id="offer-card" hidden>
+              <span class="price-kind"><span class="offer-flag">Oferta</span></span>
+              <strong class="price-value" id="offer-price"></strong>
+              <span class="price-note">Promoção ativa</span>
             </div>
           </div>
           <p class="updated" id="updated-at"></p>
+
+          <section class="print-box" aria-labelledby="print-title">
+            <div class="print-preview" id="label-preview" aria-hidden="true"></div>
+            <div class="print-controls">
+              <p class="eyebrow" id="print-title">ETIQUETA</p>
+              <p class="label-model" id="label-model"></p>
+              <div class="print-row">
+                <label class="copies-label" for="copies">Cópias</label>
+                <input id="copies" type="number" min="1" max="99" value="1" inputmode="numeric">
+                <button class="button button-print" id="print-button" type="button">Imprimir Preço</button>
+              </div>
+              <p class="message" id="print-message" role="status" aria-live="polite"></p>
+            </div>
+          </section>
         </article>
       </section>
 

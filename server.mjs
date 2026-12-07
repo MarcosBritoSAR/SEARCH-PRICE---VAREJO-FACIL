@@ -4,6 +4,8 @@ import { createServer } from "node:http";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { VarejoApiClient } from "./src/varejo-api.mjs";
+import { buildLabel, labelConfigFromEnv } from "./src/etiquetas.mjs";
+import { describePrinter, printerConfigFromEnv, printerProblem, sendToPrinter } from "./src/impressora.mjs";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 
@@ -22,6 +24,21 @@ const api = new VarejoApiClient({ apiBaseUrl, storeId });
 // Modo terminal de consulta: com usuário e senha no .env, o servidor conecta
 // sozinho e reconecta quando a sessão expira — ninguém precisa fazer login na tela.
 api.setCredentials(process.env.VAREJO_USERNAME, process.env.VAREJO_PASSWORD);
+const labelConfig = labelConfigFromEnv();
+const printerConfig = printerConfigFromEnv();
+const printerInfo = {
+  ready: !printerProblem(printerConfig),
+  description: describePrinter(printerConfig),
+  problem: printerProblem(printerConfig),
+  language: labelConfig.language,
+  size: `${labelConfig.widthMm} x ${labelConfig.heightMm} mm`,
+};
+
+function withLabelPreview(product) {
+  const label = buildLabel(product, labelConfig);
+  return { ...product, label: { model: label.model, modelName: label.modelName, svg: label.svg } };
+}
+
 const allowedOrigins = new Set([
   `http://127.0.0.1:${port}`,
   `http://localhost:${port}`,
@@ -112,6 +129,7 @@ const server = createServer(async (request, response) => {
       sendJson(response, 200, {
         authenticated: api.isAuthenticated,
         autoLogin: api.hasStoredCredentials,
+        printer: printerInfo,
       });
       return;
     }
@@ -124,7 +142,28 @@ const server = createServer(async (request, response) => {
 
     if (request.method === "POST" && url.pathname === "/api/lookup") {
       const { barcode } = await readJson(request);
-      sendJson(response, 200, await api.lookup(barcode));
+      sendJson(response, 200, withLabelPreview(await api.lookup(barcode)));
+      return;
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/print") {
+      const { barcode, copies } = await readJson(request);
+      if (!printerInfo.ready) {
+        sendJson(response, 503, { error: printerInfo.problem });
+        return;
+      }
+      // Consulta de novo no Varejo Fácil na hora de imprimir: a etiqueta sai
+      // sempre com o preço vigente, nunca com um valor guardado na tela.
+      const product = await api.lookup(barcode);
+      const label = buildLabel(product, labelConfig, { copies });
+      await sendToPrinter(printerConfig, label.commands);
+      sendJson(response, 200, {
+        printed: true,
+        model: label.model,
+        modelName: label.modelName,
+        copies: Math.min(99, Math.max(1, Math.trunc(Number(copies) || 1))),
+        printer: printerInfo.description,
+      });
       return;
     }
 
@@ -142,6 +181,9 @@ const server = createServer(async (request, response) => {
 
 server.listen(port, "127.0.0.1", async () => {
   console.log(`Consulta local disponível em http://127.0.0.1:${port}`);
+  console.log(printerInfo.ready
+    ? `Etiquetas: ${printerInfo.description} · ${printerInfo.language} · ${printerInfo.size}`
+    : `Etiquetas: ${printerInfo.problem}`);
   if (api.hasStoredCredentials) {
     try {
       await api.login();

@@ -51,6 +51,40 @@ async function parseJson(response, operation) {
   }
 }
 
+const positive = (value) => typeof value === "number" && Number.isFinite(value) && value > 0;
+
+// Regras comerciais do Varejo Fácil (cadastro de preços por loja):
+// - Varejo  = preço 1 (precoVenda1).
+// - Oferta  = precoOferta1, preenchido pelo sistema enquanto há promoção ativa; 0 sem promoção.
+// - Atacado = preço 2 (precoVenda2) a partir de quantidadeMinimaPreco2 unidades.
+//   Só conta como atacado quando os dois estão cadastrados e o preço 2 é menor que o
+//   de varejo (cadastros clonados às vezes repetem o preço 1 no preço 2).
+// Os valores são repassados exatamente como vieram da API, sem arredondar.
+export function describePrices(price) {
+  const retailPrice = price.precoVenda1;
+  const offerPrice = positive(price.precoOferta1) ? price.precoOferta1 : null;
+  const hasWholesale = positive(price.precoVenda2)
+    && positive(price.quantidadeMinimaPreco2)
+    && price.precoVenda2 < retailPrice;
+  const wholesale = hasWholesale
+    ? {
+      price: price.precoVenda2,
+      minQuantity: price.quantidadeMinimaPreco2,
+      offerPrice: positive(price.precoOferta2) ? price.precoOferta2 : null,
+    }
+    : null;
+
+  return {
+    retailPrice,
+    offer: offerPrice === null ? null : { price: offerPrice },
+    wholesale,
+    labelModel: wholesale ? "atacado" : "varejo",
+    // Campos antigos, mantidos por compatibilidade.
+    salePrice: retailPrice,
+    offerPrice: offerPrice ?? 0,
+  };
+}
+
 export class VarejoApiClient {
   constructor({ apiBaseUrl, storeId, fetchImpl = fetch }) {
     const base = new URL(apiBaseUrl);
@@ -217,8 +251,9 @@ export class VarejoApiClient {
       normalizedBarcode: barcode,
       productId,
       description: product?.descricao ?? "",
-      salePrice: price.precoVenda1,
-      offerPrice: price.precoOferta1 ?? 0,
+      shortDescription: product?.descricaoReduzida ?? "",
+      unit: product?.unidadeDeVenda ?? "",
+      ...describePrices(price),
       updatedAt: price.dataUltimoReajustePreco1 ?? null,
       storeId: price.lojaId,
     };

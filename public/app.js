@@ -45,6 +45,7 @@ async function checkStatus() {
     const response = await fetch("/api/status");
     const status = await response.json();
     autoLogin = status.autoLogin;
+    printer = status.printer ?? null;
     if (autoLogin) {
       document.querySelector(".login-panel").hidden = true;
       setConnected(true);
@@ -54,10 +55,6 @@ async function checkStatus() {
   } catch {
     // Servidor indisponível: mantém a tela de login.
   }
-}
-
-function formatCurrency(value) {
-  return new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(value);
 }
 
 loginForm.addEventListener("submit", async (event) => {
@@ -80,6 +77,99 @@ loginForm.addEventListener("submit", async (event) => {
   }
 });
 
+const printButton = document.querySelector("#print-button");
+const printMessage = document.querySelector("#print-message");
+const copiesInput = document.querySelector("#copies");
+let currentBarcode = null;
+let printer = null;
+
+// "R$" pequeno + valor grande, com o mesmo formato do Varejo Fácil (2 casas).
+function renderPrice(element, value) {
+  const number = new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
+  const currency = document.createElement("span");
+  currency.className = "currency";
+  currency.textContent = "R$";
+  element.replaceChildren(currency, document.createTextNode(number));
+}
+
+function formatQuantity(value, unit) {
+  const amount = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 3 }).format(value);
+  return `A partir de ${amount} ${unit || "UN"}`;
+}
+
+function formatUpdatedAt(value) {
+  if (!value) return "Data de atualização não informada pela API";
+  // A API manda só a data (AAAA-MM-DD); lê como data local para não voltar um dia.
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  const date = dateOnly ? new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3])) : new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const options = dateOnly ? { dateStyle: "short" } : { dateStyle: "short", timeStyle: "short" };
+  return `Último reajuste do preço de varejo: ${new Intl.DateTimeFormat("pt-BR", options).format(date)}`;
+}
+
+function showProduct(data) {
+  currentBarcode = data.barcode;
+  document.querySelector("#product-code").textContent = `Código ${data.productId}`;
+  document.querySelector("#product-description").textContent = data.description || "Descrição não informada";
+  document.querySelector("#result-barcode").textContent = data.barcode;
+
+  renderPrice(document.querySelector("#retail-price"), data.retailPrice ?? data.salePrice);
+
+  const wholesaleCard = document.querySelector("#wholesale-card");
+  wholesaleCard.hidden = !data.wholesale;
+  if (data.wholesale) {
+    renderPrice(document.querySelector("#wholesale-price"), data.wholesale.price);
+    document.querySelector("#wholesale-min").textContent = formatQuantity(data.wholesale.minQuantity, data.unit);
+    const wholesaleOffer = document.querySelector("#wholesale-offer");
+    wholesaleOffer.hidden = !data.wholesale.offerPrice;
+    if (data.wholesale.offerPrice) {
+      wholesaleOffer.textContent = `Oferta no atacado: R$ ${new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 2 }).format(data.wholesale.offerPrice)}`;
+    }
+  }
+
+  const offerCard = document.querySelector("#offer-card");
+  offerCard.hidden = !data.offer;
+  if (data.offer) renderPrice(document.querySelector("#offer-price"), data.offer.price);
+
+  document.querySelector("#updated-at").textContent = formatUpdatedAt(data.updatedAt);
+
+  // Etiqueta escolhida automaticamente pelo servidor conforme a condição comercial.
+  const preview = document.querySelector("#label-preview");
+  preview.replaceChildren();
+  if (data.label?.svg) {
+    const svg = new DOMParser().parseFromString(data.label.svg, "image/svg+xml").documentElement;
+    preview.append(document.importNode(svg, true));
+  }
+  document.querySelector("#label-model").textContent = data.label
+    ? `${data.label.modelName} (selecionada automaticamente)`
+    : "";
+  copiesInput.value = "1";
+  updatePrintAvailability();
+}
+
+function updatePrintAvailability() {
+  const ready = Boolean(printer?.ready);
+  printButton.disabled = !ready || !currentBarcode;
+  copiesInput.disabled = !ready;
+  setMessage(printMessage, ready ? `${printer.description} · ${printer.size}` : (printer?.problem ?? ""), ready ? "" : "error");
+}
+
+printButton.addEventListener("click", async () => {
+  if (!currentBarcode) return;
+  printButton.disabled = true;
+  setMessage(printMessage, "Enviando etiqueta para a impressora...");
+  try {
+    const data = await postJson("/api/print", { barcode: currentBarcode, copies: Number(copiesInput.value) || 1 });
+    const copiesText = data.copies > 1 ? `${data.copies} etiquetas enviadas` : "Etiqueta enviada";
+    setMessage(printMessage, `${copiesText} (${data.modelName.toLowerCase()}) para ${data.printer}.`, "success");
+  } catch (error) {
+    setMessage(printMessage, error.message, "error");
+  } finally {
+    printButton.disabled = !printer?.ready;
+    if (!barcodeInput.disabled) barcodeInput.focus();
+  }
+});
+
 lookupForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   lookupButton.disabled = true;
@@ -90,19 +180,7 @@ lookupForm.addEventListener("submit", async (event) => {
     const data = await postJson("/api/lookup", {
       barcode: document.querySelector("#barcode").value,
     });
-    document.querySelector("#product-code").textContent = `Código ${data.productId}`;
-    document.querySelector("#product-description").textContent = data.description || "Descrição não informada";
-    document.querySelector("#result-barcode").textContent = data.barcode;
-    document.querySelector("#sale-price").textContent = formatCurrency(data.salePrice);
-    document.querySelector("#offer-price").textContent = data.offerPrice > 0
-      ? formatCurrency(data.offerPrice)
-      : "Sem oferta";
-    document.querySelector("#updated-at").textContent = data.updatedAt
-      ? `Última atualização: ${new Intl.DateTimeFormat("pt-BR", {
-        dateStyle: "short",
-        timeStyle: "short",
-      }).format(new Date(data.updatedAt))}`
-      : "Data de atualização não informada pela API";
+    showProduct(data);
     result.hidden = false;
     setMessage(lookupMessage, "");
   } catch (error) {
