@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#0f766e">
+    <title>Consulta de Preços | Varejo Fácil</title>
+    <link rel="stylesheet" href="/styles.css">
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <main class="shell">
+      <header class="topbar">
+        <div class="brand-mark" aria-hidden="true">VF</div>
+        <div>
+          <p class="eyebrow">FERRAMENTA LOCAL</p>
+          <h1>Consulta de preços</h1>
+        </div>
+        <span class="connection" id="connection-status">Desconectado</span>
+      </header>
+
+      <section class="panel login-panel" aria-labelledby="login-title">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">ACESSO À API</p>
+            <h2 id="login-title">Conectar ao Varejo Fácil</h2>
+          </div>
+          <span class="lock-icon" aria-hidden="true">●</span>
+        </div>
+        <p class="muted">Use uma conta com permissão de leitura de produtos e preços. A senha não é salva.</p>
+        <form id="login-form" autocomplete="off">
+          <label for="username">Usuário da API</label>
+          <input id="username" name="username" autocomplete="username" required>
+          <label for="password">Senha</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" required>
+          <button class="button button-secondary" id="login-button" type="submit">Conectar</button>
+        </form>
+        <p class="message" id="login-message" role="status" aria-live="polite"></p>
+      </section>
+
+      <section class="panel lookup-panel" aria-labelledby="lookup-title">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">CONSULTA DIRETA</p>
+            <h2 id="lookup-title">Digite ou leia o código</h2>
+          </div>
+          <span class="barcode-icon" aria-hidden="true">▥</span>
+        </div>
+        <form id="lookup-form">
+          <label for="barcode">EAN / código de barras</label>
+          <div class="search-row">
+            <input id="barcode" name="barcode" inputmode="numeric" autocomplete="off"
+              placeholder="Ex.: 7899576000483" pattern="[0-9 ]{8,20}" required disabled>
+            <button class="button button-primary" id="lookup-button" type="submit" disabled>Consultar preço</button>
+          </div>
+          <p class="hint">A consulta busca o produto e o preço atual da loja configurada.</p>
+        </form>
+        <p class="message" id="lookup-message" role="status" aria-live="polite"></p>
+
+        <article class="result" id="result" hidden aria-live="polite">
+          <div class="result-heading">
+            <span class="result-label">PRODUTO ENCONTRADO</span>
+            <span class="product-code" id="product-code"></span>
+          </div>
+          <h3 id="product-description"></h3>
+          <p class="ean-line">EAN <span id="result-barcode"></span></p>
+          <div class="price-grid">
+            <div class="price-tile">
+              <span>Preço de venda</span>
+              <strong id="sale-price"></strong>
+            </div>
+            <div class="price-tile offer-tile">
+              <span>Preço de oferta</span>
+              <strong id="offer-price"></strong>
+            </div>
+          </div>
+          <p class="updated" id="updated-at"></p>
+        </article>
+      </section>
+
+      <footer>Consulta somente leitura · Conexão local e segura</footer>
+    </main>
+  </body>
+</html>
