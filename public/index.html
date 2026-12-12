@@ -7,6 +7,7 @@
     <title>Busca Preço</title>
     <link rel="stylesheet" href="/styles.css">
     <script src="/layout.js"></script>
+    <script src="/acesso.js"></script>
     <script src="/app.js" defer></script>
   </head>
   <body>
@@ -15,8 +16,10 @@
         <h1 class="title">BUSCA PREÇO</h1>
         <div class="tools">
           <span class="connection" id="connection-status">Desconectado</span>
-          <a class="tool" id="changes-link" href="/etiquetas" target="_blank" rel="noopener"
+          <a class="tool" id="changes-link" href="/etiquetas#alteracoes" target="_blank" rel="noopener"
             title="Abrir o módulo de preços alterados em uma nova aba">Preços alterados ↗</a>
+          <a class="tool" id="batch-link" href="/etiquetas#secao" target="_blank" rel="noopener"
+            title="Impressão em lote por seção, grupo e subgrupo, e escaneamento pelo celular">Impressão em lote ↗</a>
           <button class="tool" id="layout-toggle" type="button" title="Trocar o padrão de tela">14″</button>
         </div>
       </header>

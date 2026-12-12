@@ -24,7 +24,7 @@ function setMessage(element, message, kind = "", baseClass = "message") {
 }
 
 async function postJson(path, payload) {
-  const response = await fetch(path, {
+  const response = await window.bpFetch(path, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
@@ -70,7 +70,7 @@ function readyForNextScan() {
 
 async function checkStatus() {
   try {
-    const response = await fetch("/api/status");
+    const response = await window.bpFetch("/api/status");
     const status = await response.json();
     autoLogin = status.autoLogin;
     printer = status.printer ?? null;

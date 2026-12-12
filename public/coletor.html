@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#003BCB">
+    <title>Escaneamento · Busca Preço</title>
+    <link rel="stylesheet" href="/coletor.css">
+    <script src="/acesso.js"></script>
+    <script src="/leitor-ean.js"></script>
+    <script src="/coletor.js" defer></script>
+  </head>
+  <body>
+    <header class="bar">
+      <div>
+        <p class="kicker">BUSCA PREÇO</p>
+        <h1>Escaneamento</h1>
+      </div>
+      <span class="who" id="operator-label"></span>
+    </header>
+
+    <!-- início: nome de quem vai escanear -->
+    <main class="screen" id="start-screen" hidden>
+      <section class="card">
+        <h2>Quem está escaneando?</h2>
+        <p class="muted">Seu nome aparece no computador junto dos produtos que você ler.</p>
+        <form id="start-form">
+          <input id="operator" maxlength="40" autocomplete="name" placeholder="Seu nome" required>
+          <button class="primary" type="submit">Começar coleta</button>
+        </form>
+        <p class="msg" id="start-msg" role="status"></p>
+      </section>
+    </main>
+
+    <!-- coleta em andamento -->
+    <main class="screen" id="scan-screen" hidden>
+      <section class="camera" id="camera-box">
+        <video id="video" playsinline muted autoplay></video>
+        <div class="guide" aria-hidden="true"><span></span></div>
+        <div class="camera-tools">
+          <button type="button" class="round" id="torch-button" hidden title="Lanterna">💡</button>
+          <button type="button" class="round" id="pause-button" title="Pausar câmera">⏸</button>
+        </div>
+      </section>
+      <p class="hint" id="camera-msg">Abrindo a câmera…</p>
+      <div class="no-camera" id="no-camera" hidden>
+        <p id="no-camera-text"></p>
+        <a class="secondary" id="https-link" hidden>Abrir com câmera ao vivo</a>
+        <label class="secondary photo">📷 Fotografar código
+          <input type="file" accept="image/*" capture="environment" id="photo-input" hidden>
+        </label>
+      </div>
+
+      <form class="manual" id="manual-form">
+        <input id="manual-code" inputmode="numeric" pattern="[0-9]{8,14}" placeholder="Ou digite o código de barras" autocomplete="off">
+        <button type="submit">Adicionar</button>
+      </form>
+
+      <section class="last" id="last-card" hidden aria-live="polite"></section>
+
+      <section class="list">
+        <h2>Lidos nesta coleta <span id="count">0</span></h2>
+        <ul id="items"></ul>
+      </section>
+
+      <footer class="send">
+        <button class="primary" id="send-button" type="button" disabled>Enviar para impressão</button>
+      </footer>
+    </main>
+
+    <!-- coleta enviada -->
+    <main class="screen" id="done-screen" hidden>
+      <section class="card done">
+        <div class="check">✓</div>
+        <h2>Coleta enviada!</h2>
+        <p id="done-text"></p>
+        <p class="muted">No computador, abra <b>Etiquetas › Escaneamento</b> para imprimir as filas de varejo e atacado.</p>
+        <button class="primary" id="new-button" type="button">Nova coleta</button>
+      </section>
+    </main>
+
+    <div class="toast" id="toast" role="status" aria-live="assertive" hidden></div>
+  </body>
+</html>

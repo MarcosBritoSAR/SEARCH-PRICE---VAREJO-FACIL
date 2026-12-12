@@ -1,12 +1,14 @@
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createServer } from "node:http";
-import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { createServer as createHttpsServer } from "node:https";
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { VarejoApiClient } from "./src/varejo-api.mjs";
 import { buildLabel, labelConfigFromEnv, LABEL_MODELS } from "./src/etiquetas.mjs";
 import { openDatabase } from "./src/banco.mjs";
 import { LabelBatchService, PrintLock } from "./src/lotes.mjs";
+import { AccessGuard, ensureCertificate, localAddresses } from "./src/acesso.mjs";
 import { describePrinter, printerConfigFromEnv, printerProblem, sendToPrinter } from "./src/impressora.mjs";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
@@ -22,6 +24,11 @@ const port = Number(process.env.PORT ?? 4173);
 // 127.0.0.1 = só este computador. Use HOST=0.0.0.0 no .env para abrir o
 // sistema (e o módulo de etiquetas) a partir de outros computadores da loja.
 const host = process.env.HOST?.trim() || "127.0.0.1";
+// Porta https para o celular (a câmera do navegador só funciona em https).
+// Ligada automaticamente quando o sistema está aberto para a rede (HOST=0.0.0.0).
+const httpsPort = Number(process.env.HTTPS_PORT ?? 4443);
+const httpsEnabled = (process.env.HTTPS ?? (host === "0.0.0.0" ? "1" : "0")) !== "0";
+const guard = new AccessGuard(process.env.ACESSO_PIN);
 const apiBaseUrl = process.env.VAREJO_API_BASE_URL
   ?? "https://supermercadocarnaubais.varejofacil.com/api";
 const storeId = Number(process.env.VAREJO_STORE_ID ?? 1);
@@ -74,9 +81,25 @@ function sameOrigin(request) {
   const origin = request.headers.origin;
   if (!origin) return true;
   return origin === `http://${request.headers.host}`
+    || origin === `https://${request.headers.host}`
     || origin === `http://127.0.0.1:${port}`
     || origin === `http://localhost:${port}`;
 }
+
+let httpsActive = false;
+function networkUrls() {
+  const ips = localAddresses();
+  return {
+    http: host === "0.0.0.0" ? ips.map((ip) => `http://${ip}:${port}`) : [`http://${host}:${port}`],
+    https: httpsActive ? ips.map((ip) => `https://${ip}:${httpsPort}`) : [],
+  };
+}
+
+const intParam = (value) => {
+  if (value === null || value === undefined || value === "") return null;
+  const number = Number(value);
+  return Number.isInteger(number) && number > 0 ? number : NaN;
+};
 
 function sendJson(response, status, data) {
   response.writeHead(status, {
@@ -104,7 +127,7 @@ async function readJson(request) {
 }
 
 async function serveStatic(pathname, response) {
-  const aliases = { "/": "/index.html", "/etiquetas": "/etiquetas.html" };
+  const aliases = { "/": "/index.html", "/etiquetas": "/etiquetas.html", "/coletor": "/coletor.html" };
   const requestedPath = aliases[pathname] ?? pathname;
   const filePath = resolve(publicDir, `.${requestedPath}`);
   const relativePath = relative(publicDir, filePath);
@@ -139,12 +162,32 @@ async function serveStatic(pathname, response) {
   createReadStream(filePath).pipe(response);
 }
 
-const server = createServer(async (request, response) => {
+async function handleRequest(request, response) {
+  const secure = Boolean(request.socket?.encrypted);
   const url = new URL(request.url ?? "/", `http://${request.headers.host ?? "localhost"}`);
 
   try {
     if (request.method === "POST" && !sameOrigin(request)) {
       sendJson(response, 403, { error: "Origem da solicitação não permitida." });
+      return;
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/acesso") {
+      const { pin } = await readJson(request);
+      if (!guard.check(pin)) {
+        await new Promise((resolve) => setTimeout(resolve, 800)); // freia tentativas
+        sendJson(response, 401, { error: "PIN incorreto.", code: "PIN" });
+        return;
+      }
+      response.setHeader("set-cookie", guard.cookie(secure));
+      sendJson(response, 200, { ok: true });
+      return;
+    }
+
+    // Com PIN configurado, a API só responde a aparelhos já liberados
+    // (o próprio computador do servidor é sempre liberado).
+    if (url.pathname.startsWith("/api/") && url.pathname !== "/api/status" && !guard.allowed(request)) {
+      sendJson(response, 401, { error: "Digite o PIN de acesso do Busca Preço.", code: "PIN" });
       return;
     }
 
@@ -166,6 +209,9 @@ const server = createServer(async (request, response) => {
         autoLogin: api.hasStoredCredentials,
         printer: printerInfo,
         labelModule: { ready: Boolean(labelService), problem: labelModuleProblem },
+        access: { pinRequired: guard.enabled && !guard.allowed(request) },
+        network: networkUrls(),
+        secure,
       });
       return;
     }
@@ -209,15 +255,108 @@ const server = createServer(async (request, response) => {
 
     if (request.method === "GET" && url.pathname === "/api/alteracoes") {
       const service = requireLabelModule();
-      sendJson(response, 200, await service.consult(url.searchParams.get("inicio"), url.searchParams.get("fim")));
+      sendJson(response, 200, await service.consult(url.searchParams.get("inicio"), url.searchParams.get("fim"), {
+        includePrinted: url.searchParams.get("reimprimir") === "1",
+      }));
       return;
     }
 
     if (request.method === "POST" && url.pathname === "/api/alteracoes/imprimir") {
       const service = requireLabelModule();
       requirePrinter();
-      const { fila, produtos, pedidoId } = await readJson(request);
-      sendJson(response, 200, await service.printQueue({ queue: fila, productIds: produtos, requestId: pedidoId }));
+      const { fila, produtos, pedidoId, reimprimir, origem } = await readJson(request);
+      sendJson(response, 200, await service.printQueue({
+        queue: fila, productIds: produtos, requestId: pedidoId, force: reimprimir === true, source: origem ?? "alteracoes",
+      }));
+      return;
+    }
+
+    // ---------- impressão por seção / grupo / subgrupo ----------
+
+    if (request.method === "GET" && url.pathname === "/api/secoes") {
+      sendJson(response, 200, { items: await requireLabelModule().sections() });
+      return;
+    }
+
+    const groupsMatch = /^\/api\/secoes\/(\d{1,9})\/grupos$/.exec(url.pathname);
+    if (request.method === "GET" && groupsMatch) {
+      sendJson(response, 200, { items: await requireLabelModule().groups(Number(groupsMatch[1])) });
+      return;
+    }
+
+    const subgroupsMatch = /^\/api\/secoes\/(\d{1,9})\/grupos\/(\d{1,9})\/subgrupos$/.exec(url.pathname);
+    if (request.method === "GET" && subgroupsMatch) {
+      sendJson(response, 200, {
+        items: await requireLabelModule().subgroups(Number(subgroupsMatch[1]), Number(subgroupsMatch[2])),
+      });
+      return;
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/lote-secao") {
+      const service = requireLabelModule();
+      const sectionId = intParam(url.searchParams.get("secao"));
+      const groupId = intParam(url.searchParams.get("grupo"));
+      const subgroupId = intParam(url.searchParams.get("subgrupo"));
+      if ([sectionId, groupId, subgroupId].some(Number.isNaN) || sectionId === null) {
+        sendJson(response, 400, { error: "Escolha uma seção válida." });
+        return;
+      }
+      sendJson(response, 200, await service.consultSection({
+        sectionId, groupId, subgroupId: groupId === null ? null : subgroupId,
+        includePrinted: url.searchParams.get("reimprimir") === "1",
+      }));
+      return;
+    }
+
+    // ---------- escaneamento pelo celular ----------
+
+    if (request.method === "POST" && url.pathname === "/api/coletas") {
+      const { operador } = await readJson(request);
+      sendJson(response, 200, requireLabelModule().startCollection(operador));
+      return;
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/coletas") {
+      sendJson(response, 200, { items: requireLabelModule().collections() });
+      return;
+    }
+
+    const collectionMatch = /^\/api\/coletas\/(\d{1,9})(\/leituras|\/enviar|\/itens\/(\d{1,12}))?$/.exec(url.pathname);
+    if (collectionMatch) {
+      const service = requireLabelModule();
+      const id = Number(collectionMatch[1]);
+      const action = collectionMatch[2] ?? "";
+      if (request.method === "GET" && !action) {
+        sendJson(response, 200, service.collectionDetail(id));
+        return;
+      }
+      if (request.method === "POST" && action === "/leituras") {
+        const { codigo } = await readJson(request);
+        sendJson(response, 200, await service.scan(id, codigo));
+        return;
+      }
+      if (request.method === "POST" && action === "/enviar") {
+        sendJson(response, 200, service.submitCollection(id));
+        return;
+      }
+      if (request.method === "DELETE" && action.startsWith("/itens/")) {
+        sendJson(response, 200, service.removeScan(id, Number(collectionMatch[3])));
+        return;
+      }
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/escaneados") {
+      sendJson(response, 200, await requireLabelModule().scanQueue());
+      return;
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/escaneados/descartar") {
+      const { confirmar, produto } = await readJson(request);
+      if (confirmar !== true) {
+        sendJson(response, 400, { error: "O descarte precisa ser confirmado." });
+        return;
+      }
+      sendJson(response, 200, requireLabelModule().discardScans(Number.isInteger(produto) ? produto : null));
       return;
     }
 
@@ -253,11 +392,29 @@ const server = createServer(async (request, response) => {
     const status = Number.isInteger(error.status) ? error.status : 502;
     sendJson(response, status, { error: error.message || "Falha na consulta ao Varejo Fácil.", code: error.code });
   }
-});
+}
+
+const server = createServer(handleRequest);
+
+if (httpsEnabled) {
+  try {
+    const certificate = await ensureCertificate(join(dirname(databaseFile), "certificado"));
+    createHttpsServer(certificate, handleRequest).listen(httpsPort, host, () => {
+      httpsActive = true;
+      console.log(`HTTPS (câmera do celular) na porta ${httpsPort}.`);
+    });
+  } catch (error) {
+    console.warn(`HTTPS desligado: ${error.message}. No celular, a câmera ao vivo não abre; use foto ou digitação.`);
+  }
+}
 
 server.listen(port, host, async () => {
   console.log(`Busca Preço disponível em http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${port}`);
-  if (host === "0.0.0.0") console.log("Aberto também para outros computadores da rede (use o IP deste computador).");
+  if (host === "0.0.0.0") {
+    console.log("Aberto também para a rede da loja:");
+    for (const ip of localAddresses()) console.log(`  computadores: http://${ip}:${port}   celular (escaneamento): https://${ip}:${httpsPort}/coletor`);
+    if (!guard.enabled) console.warn("Atenção: sem ACESSO_PIN no .env, qualquer aparelho no Wi-Fi da loja consegue imprimir e limpar a fila.");
+  }
   console.log(labelService ? `Banco do módulo de etiquetas: ${databaseFile}` : `Módulo de etiquetas: ${labelModuleProblem}`);
   console.log(printerInfo.ready
     ? `Etiquetas: ${printerInfo.description} · ${printerInfo.language} · ${printerInfo.size}`

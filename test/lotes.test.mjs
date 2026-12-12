@@ -197,3 +197,197 @@ test("a versão muda com o preço e com a data do reajuste", () => {
   assert.notEqual(priceVersionKey(price(1, 10)), priceVersionKey(price(1, 10, { dataUltimoReajustePreco1: "2026-12-09" })));
   assert.equal(priceVersionKey(price(1, 10)), priceVersionKey(price(1, 10)));
 });
+
+// ---------- seção / grupo / subgrupo + estoque ----------
+
+function sectionApi(prices, { products, groups, subgroups, stock }) {
+  const api = fakeApi(prices);
+  Object.assign(api, {
+    async listSections() { return [{ id: 1, descricao: "MERCEARIA" }]; },
+    async listGroups() { return groups; },
+    async listSubgroups() { return subgroups; },
+    async listProductsBySection(id) { return products.filter((p) => p.secaoId === id); },
+    async fetchStock(ids) { return new Map(ids.map((id) => [id, stock[id] ?? 0])); },
+  });
+  return api;
+}
+
+async function setupSection(options) {
+  const prices = options.prices;
+  const api = sectionApi(prices, options);
+  const db = await openDatabase(":memory:");
+  const printer = fakePrinter();
+  const service = new LabelBatchService({
+    api, db, labelConfig: labelConfigFromEnv({}), printerConfig: { mode: "arquivo", file: "x" },
+    sendToPrinter: printer.send, storeId: 1,
+  });
+  return { service, printer, db };
+}
+
+const sectionFixture = () => ({
+  // grupo: id por seção 1 e 2; grupoId único 57 e 58 — o produto usa o grupoId único
+  groups: [{ id: 1, grupoId: 57, descricao: "ARROZ E FEIJAO" }, { id: 2, grupoId: 58, descricao: "OLEOS" }],
+  subgroups: [{ id: 1, subgrupoId: 900, descricao: "ARROZ" }, { id: 2, subgrupoId: 901, descricao: "FEIJAO" }],
+  products: [
+    { id: 1, secaoId: 1, grupoId: 57, subgrupoId: 900, descricao: "ARROZ A" },
+    { id: 2, secaoId: 1, grupoId: 57, subgrupoId: 901, descricao: "FEIJAO B" },
+    { id: 3, secaoId: 1, grupoId: 58, subgrupoId: 1, descricao: "OLEO C" },
+    { id: 4, secaoId: 1, grupoId: 57, subgrupoId: 900, descricao: "ARROZ SEM ESTOQUE" },
+    { id: 5, secaoId: 1, grupoId: 57, subgrupoId: 901, descricao: "FEIJAO ZERADO" },
+    { id: 6, secaoId: 2, grupoId: 57, subgrupoId: 900, descricao: "OUTRA SECAO" },
+  ],
+  stock: { 1: 10, 2: 3.5, 3: 8, 4: 0, 5: 4, 6: 9 },
+  prices: [
+    price(1, 30, { dataUltimoReajustePreco1: "2025-01-01" }),
+    price(2, 9, { precoVenda2: 8, quantidadeMinimaPreco2: 5, dataUltimoReajustePreco1: "2025-01-01" }),
+    price(3, 7), price(4, 31), price(5, 0), price(6, 3),
+  ],
+});
+
+test("seção inteira: só estoque positivo, separado em varejo/atacado, zerado bloqueado", async () => {
+  const { service } = await setupSection(sectionFixture());
+  const r = await service.consultSection({ sectionId: 1 });
+  assert.deepEqual(ids(r.queues.varejo.pendentes), [1, 3]);
+  assert.deepEqual(ids(r.queues.atacado.pendentes), [2]);
+  assert.deepEqual(ids(r.blocked), [5]);
+  assert.equal(r.totals.inSection, 5);
+  assert.equal(r.totals.noStock, 1);
+  assert.equal(r.queues.varejo.pendentes[0].stock, 10);
+});
+
+test("filtra por grupo e subgrupo descobrindo qual código o produto usa", async () => {
+  const { service } = await setupSection(sectionFixture());
+  const group = await service.consultSection({ sectionId: 1, groupId: 1 });
+  assert.deepEqual([...ids(group.queues.varejo.pendentes), ...ids(group.queues.atacado.pendentes)].sort(), [1, 2]);
+  const sub = await service.consultSection({ sectionId: 1, groupId: 1, subgroupId: 2 });
+  assert.deepEqual(ids(sub.queues.atacado.pendentes), [2]);
+  assert.equal(sub.queues.varejo.pendentes.length, 0);
+});
+
+test("seção: já impressos ficam de fora, a não ser que peça reimpressão", async () => {
+  const { service, printer } = await setupSection(sectionFixture());
+  await service.printQueue({ queue: "varejo", productIds: [1, 3], requestId: "pedido-secao-1", source: "secao" });
+  const again = await service.consultSection({ sectionId: 1 });
+  assert.equal(again.queues.varejo.pendentes.length, 0);
+  assert.equal(again.queues.varejo.impressos.length, 2);
+  const reprint = await service.consultSection({ sectionId: 1, includePrinted: true });
+  assert.equal(reprint.queues.varejo.pendentes.length, 2);
+  const forced = await service.printQueue({ queue: "varejo", productIds: [1], requestId: "pedido-secao-2", source: "secao", force: true });
+  assert.equal(forced.printed, 1);
+  assert.equal(printer.jobs.length, 2);
+  assert.equal(service.printedRecords().total, 2); // reimpressão atualiza o registro, não duplica
+});
+
+// ---------- escaneamento ----------
+
+function scanApi(prices, catalog) {
+  const api = fakeApi(prices);
+  api.lookup = async (code) => {
+    const entry = catalog[code];
+    if (!entry) throw Object.assign(new Error("Não encontrado"), { status: 404 });
+    const raw = api.state.prices.get(entry.id);
+    const { describePrices } = await import("../src/varejo-api.mjs");
+    const product = { productId: entry.id, description: entry.name, unit: "UN", barcode: code, ...describePrices(raw), priceVersion: priceVersionKey(raw) };
+    Object.defineProperty(product, "rawPrice", { value: raw, enumerable: false });
+    return product;
+  };
+  return api;
+}
+
+async function setupScan() {
+  const prices = [price(1, 10), price(2, 12.99, { precoVenda2: 10.99, quantidadeMinimaPreco2: 6 }), price(3, 0)];
+  const api = scanApi(prices, {
+    "7890000000001": { id: 1, name: "BISCOITO" },
+    "7890000000002": { id: 2, name: "REFRIGERANTE" },
+    "7890000000003": { id: 3, name: "NOVO ZERADO" },
+  });
+  const db = await openDatabase(":memory:");
+  const printer = fakePrinter();
+  const service = new LabelBatchService({
+    api, db, labelConfig: labelConfigFromEnv({}), printerConfig: { mode: "arquivo", file: "x" },
+    sendToPrinter: printer.send, storeId: 1,
+  });
+  return { service, printer, db };
+}
+
+test("coleta: leituras vão ao servidor, repetidas somam, não encontrados ficam marcados", async () => {
+  const { service } = await setupScan();
+  const c = service.startCollection("Ana");
+  const first = await service.scan(c.id, "7890000000001");
+  assert.equal(first.found, true);
+  assert.equal(first.product.retailPrice, 10);
+  const again = await service.scan(c.id, "7890000000001");
+  assert.equal(again.item.reads, 2);
+  const missing = await service.scan(c.id, "7899999999999");
+  assert.equal(missing.found, false);
+  const zero = await service.scan(c.id, "7890000000003");
+  assert.match(zero.product.invalidPrice, /0,00/);
+  const detail = service.collectionDetail(c.id);
+  assert.equal(detail.items.length, 3);
+  assert.equal(service.collections()[0].items, 3);
+});
+
+test("coleta só entra na fila depois de enviada; várias pessoas, produto repetido vira uma etiqueta", async () => {
+  const { service, printer } = await setupScan();
+  const ana = service.startCollection("Ana");
+  const bruno = service.startCollection("Bruno");
+  await service.scan(ana.id, "7890000000001");
+  await service.scan(ana.id, "7890000000002");
+  await service.scan(bruno.id, "7890000000001");
+  await service.scan(bruno.id, "7890000000003");
+  let queue = await service.scanQueue();
+  assert.equal(queue.totals.found, 0);
+  service.submitCollection(ana.id);
+  service.submitCollection(bruno.id);
+  await assert.rejects(service.scan(ana.id, "7890000000001"), /já foi enviada/);
+  queue = await service.scanQueue();
+  assert.deepEqual(ids(queue.queues.varejo.pendentes), [1]);
+  assert.deepEqual(ids(queue.queues.atacado.pendentes), [2]);
+  assert.deepEqual(ids(queue.blocked), [3]);
+  assert.match(queue.queues.varejo.pendentes[0].operators, /Ana/);
+  assert.match(queue.queues.varejo.pendentes[0].operators, /Bruno/);
+
+  const r = await service.printQueue({ queue: "varejo", productIds: [1], requestId: "pedido-coleta-1", source: "coleta", force: true });
+  assert.equal(r.printed, 1);
+  assert.equal(countLabels(printer.jobs[0]), 1);
+  queue = await service.scanQueue();
+  assert.equal(queue.queues.varejo.pendentes.length, 0); // saiu da fila do escaneamento
+  assert.equal(service.collections().find((c) => c.id === ana.id).printed, 1);
+});
+
+test("coleta: produto já impresso pode ser reimpresso pelo escaneamento", async () => {
+  const { service, printer } = await setupScan();
+  await service.printQueue({ queue: "varejo", productIds: [1], requestId: "pedido-antes", source: "alteracoes" });
+  const c = service.startCollection("Ana");
+  const scanned = await service.scan(c.id, "7890000000001");
+  assert.ok(scanned.product.printedAt);
+  service.submitCollection(c.id);
+  const queue = await service.scanQueue();
+  assert.ok(queue.queues.varejo.pendentes[0].printedAt);
+  const r = await service.printQueue({ queue: "varejo", productIds: [1], requestId: "pedido-coleta-2", source: "coleta", force: true });
+  assert.equal(r.printed, 1);
+  assert.equal(printer.jobs.length, 2);
+});
+
+test("descartar escaneados limpa a fila do escaneamento sem mexer na fila de controle", async () => {
+  const { service } = await setupScan();
+  const c = service.startCollection("Ana");
+  await service.scan(c.id, "7890000000001");
+  await service.scan(c.id, "7890000000002");
+  service.submitCollection(c.id);
+  assert.deepEqual(service.discardScans(1), { discarded: 1 });
+  let queue = await service.scanQueue();
+  assert.equal(queue.totals.found, 1);
+  assert.deepEqual(service.discardScans(), { discarded: 1 });
+  queue = await service.scanQueue();
+  assert.equal(queue.totals.found, 0);
+});
+
+test("item pode ser removido da coleta enquanto ela está aberta", async () => {
+  const { service } = await setupScan();
+  const c = service.startCollection("Ana");
+  const r = await service.scan(c.id, "7890000000001");
+  const detail = service.removeScan(c.id, r.item.id);
+  assert.equal(detail.items.length, 0);
+  assert.throws(() => service.startCollection("  "), /nome/);
+});

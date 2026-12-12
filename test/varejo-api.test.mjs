@@ -186,3 +186,26 @@ test("rejects invalid periods", async () => {
   await assert.rejects(api.listPriceChanges("07/12/2026", "2026-12-07"), /Data inicial inválida/);
   await assert.rejects(api.listPriceChanges("2026-12-08", "2026-12-07"), /maior que a data final/);
 });
+
+test("stock sums every stock location of the store and ignores other stores", async () => {
+  const queries = [];
+  const fetchImpl = async (input) => {
+    const url = new URL(input);
+    if (url.pathname.endsWith("/auth")) return Response.json({ accessToken: "t" });
+    if (url.pathname.endsWith("/v1/estoque/saldos")) {
+      queries.push(url.searchParams.get("q"));
+      return Response.json({ start: 0, count: 500, total: 4, items: [
+        { lojaId: 1, produtoId: 10, localId: 1, saldo: 2 },
+        { lojaId: 1, produtoId: 10, localId: 2, saldo: -1 },
+        { lojaId: 2, produtoId: 11, localId: 1, saldo: 50 },
+        { lojaId: 1, produtoId: 11, localId: 1, saldo: 0 },
+      ] });
+    }
+    throw new Error(`Unexpected ${url.pathname}`);
+  };
+  const api = new VarejoApiClient({ apiBaseUrl: "https://example.test/api", storeId: 1, fetchImpl });
+  api.setCredentials("u", "p");
+  const stock = await api.fetchStock([10, 11, 12]);
+  assert.deepEqual([...stock], [[10, 1], [11, 0], [12, 0]]);
+  assert.equal(queries[0], "lojaId==1;produtoId=in=(10,11,12)");
+});

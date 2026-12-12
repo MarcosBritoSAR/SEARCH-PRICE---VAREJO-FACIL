@@ -399,6 +399,64 @@ export class VarejoApiClient {
     });
   }
 
+  // ---------- estrutura mercadológica e estoque ----------
+
+  listSections() {
+    return this.listAll("/v1/produto/secoes", null, "seções");
+  }
+
+  listGroups(sectionId) {
+    return this.listAll(`/v1/produto/secoes/${sectionId}/grupos`, null, "grupos");
+  }
+
+  // O grupo tem dois códigos na API (id por seção e grupoId); tenta os dois.
+  async listSubgroups(sectionId, group) {
+    const keys = [...new Set([group.id, group.grupoId].filter((key) => key !== undefined && key !== null))];
+    for (const key of keys) {
+      try {
+        const list = await this.listAll(`/v1/produto/secoes/${sectionId}/grupos/${key}/subgrupos`, null, "subgrupos");
+        if (list.length) return list;
+      } catch (error) {
+        if (error.apiStatus !== 404 && error.apiStatus !== 400) throw error;
+      }
+    }
+    return [];
+  }
+
+  async listProductsBySection(sectionId) {
+    const list = await this.listAll("/v1/produto/produtos", `secaoId==${sectionId}`, "produtos da seção", { pageSize: 500 });
+    // Confere a seção aqui também, caso a API ignore o filtro.
+    return list.filter((product) => Number(product.secaoId) === Number(sectionId));
+  }
+
+  // Saldo de estoque da loja por produto (soma todos os locais de estoque).
+  async fetchStock(ids) {
+    const sum = (list) => {
+      const totals = new Map();
+      for (const row of list) {
+        if (Number(row.lojaId) !== this.storeId) continue;
+        const saldo = Number(row.saldo);
+        if (!Number.isFinite(saldo)) continue;
+        totals.set(row.produtoId, (totals.get(row.produtoId) ?? 0) + saldo);
+      }
+      return totals;
+    };
+    const found = await this.fetchMany(ids, {
+      batch: async (group) => [...sum(await this.listAll(
+        "/v1/estoque/saldos",
+        `lojaId==${this.storeId};produtoId=in=(${group.join(",")})`,
+        "saldo de estoque",
+        { pageSize: 500 },
+      ))],
+      single: async (id) => sum(await this.listAll(
+        "/v1/estoque/saldos",
+        `lojaId==${this.storeId};produtoId==${id}`,
+        "saldo de estoque",
+      )).get(id) ?? 0,
+    });
+    return new Map(ids.map((id) => [id, found.get(id) ?? 0]));
+  }
+
   async lookup(value) {
     const candidates = barcodeCandidates(value);
     let matches = [];

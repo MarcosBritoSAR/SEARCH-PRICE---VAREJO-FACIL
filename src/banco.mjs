@@ -72,6 +72,31 @@ CREATE TABLE IF NOT EXISTS etiquetas_impressas (
 CREATE UNIQUE INDEX IF NOT EXISTS etiqueta_ativa_unica
   ON etiquetas_impressas (loja_id, produto_id, versao) WHERE limpo_em IS NULL;
 
+CREATE TABLE IF NOT EXISTS coletas (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  operador      TEXT NOT NULL,
+  status        TEXT NOT NULL DEFAULT 'aberta',
+  criada_em     TEXT NOT NULL,
+  atualizada_em TEXT NOT NULL,
+  enviada_em    TEXT
+);
+
+CREATE TABLE IF NOT EXISTS coleta_itens (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  coleta_id  INTEGER NOT NULL REFERENCES coletas (id),
+  ean        TEXT NOT NULL,
+  produto_id INTEGER,
+  descricao  TEXT,
+  leituras   INTEGER NOT NULL DEFAULT 1,
+  status     TEXT NOT NULL DEFAULT 'pendente',
+  lido_em    TEXT NOT NULL,
+  resolvido_em TEXT,
+  lote_id    INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS coleta_item_produto ON coleta_itens (coleta_id, produto_id) WHERE produto_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS coleta_item_ean ON coleta_itens (coleta_id, ean) WHERE produto_id IS NULL;
+CREATE INDEX IF NOT EXISTS coleta_itens_status ON coleta_itens (status, produto_id);
+
 CREATE TABLE IF NOT EXISTS limpezas_fila (
   id        INTEGER PRIMARY KEY AUTOINCREMENT,
   limpo_em  TEXT NOT NULL,
@@ -253,10 +278,12 @@ export class LabelDatabase {
   // impressas e fecha o lote, tudo junto.
   completeJob(jobId, storeId, labels, result, now) {
     const insert = this.db.prepare(`
-      INSERT OR IGNORE INTO etiquetas_impressas (
+      INSERT INTO etiquetas_impressas (
         lote_id, loja_id, produto_id, versao, modelo, preco_varejo, preco_oferta, preco_atacado,
         qtd_min_atacado, impresso_em)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (loja_id, produto_id, versao) WHERE limpo_em IS NULL
+      DO UPDATE SET lote_id = excluded.lote_id, impresso_em = excluded.impresso_em`);
     this.transaction(() => {
       for (const label of labels) {
         insert.run(
@@ -286,6 +313,107 @@ export class LabelDatabase {
 
   recentJobs(limit = 20) {
     return this.db.prepare("SELECT * FROM lotes_impressao ORDER BY id DESC LIMIT ?").all(limit);
+  }
+
+  // ---------- coletas (escaneamento pelo celular) ----------
+
+  createCollection(operator, now) {
+    const { lastInsertRowid } = this.db.prepare(
+      "INSERT INTO coletas (operador, status, criada_em, atualizada_em) VALUES (?, 'aberta', ?, ?)",
+    ).run(operator, now, now);
+    return Number(lastInsertRowid);
+  }
+
+  getCollection(id) {
+    return this.db.prepare("SELECT * FROM coletas WHERE id = ?").get(id) ?? null;
+  }
+
+  // Lê um código: se o produto já está na coleta, só soma a leitura.
+  addCollectionItem(collectionId, { ean, productId, description }, now) {
+    return this.transaction(() => {
+      const existing = productId
+        ? this.db.prepare("SELECT * FROM coleta_itens WHERE coleta_id = ? AND produto_id = ?").get(collectionId, productId)
+        : this.db.prepare("SELECT * FROM coleta_itens WHERE coleta_id = ? AND ean = ? AND produto_id IS NULL").get(collectionId, ean);
+      let id;
+      if (existing) {
+        this.db.prepare(
+          "UPDATE coleta_itens SET leituras = leituras + 1, lido_em = ?, status = CASE WHEN status = 'descartado' THEN 'pendente' ELSE status END WHERE id = ?",
+        ).run(now, existing.id);
+        id = existing.id;
+      } else {
+        id = Number(this.db.prepare(`
+          INSERT INTO coleta_itens (coleta_id, ean, produto_id, descricao, status, lido_em)
+          VALUES (?, ?, ?, ?, ?, ?)`).run(
+          collectionId, ean, productId ?? null, description ?? null,
+          productId ? "pendente" : "nao_encontrado", now,
+        ).lastInsertRowid);
+      }
+      this.db.prepare("UPDATE coletas SET atualizada_em = ? WHERE id = ?").run(now, collectionId);
+      return this.db.prepare("SELECT * FROM coleta_itens WHERE id = ?").get(id);
+    });
+  }
+
+  collectionItems(collectionId) {
+    return this.db.prepare(
+      "SELECT * FROM coleta_itens WHERE coleta_id = ? AND status != 'descartado' ORDER BY lido_em DESC, id DESC",
+    ).all(collectionId);
+  }
+
+  removeCollectionItem(collectionId, itemId, now) {
+    const changes = Number(this.db.prepare(
+      "UPDATE coleta_itens SET status = 'descartado', resolvido_em = ? WHERE coleta_id = ? AND id = ? AND status IN ('pendente', 'nao_encontrado')",
+    ).run(now, collectionId, itemId).changes);
+    if (changes) this.db.prepare("UPDATE coletas SET atualizada_em = ? WHERE id = ?").run(now, collectionId);
+    return changes;
+  }
+
+  submitCollection(collectionId, now) {
+    return Number(this.db.prepare(
+      "UPDATE coletas SET status = 'enviada', enviada_em = ?, atualizada_em = ? WHERE id = ? AND status = 'aberta'",
+    ).run(now, now, collectionId).changes);
+  }
+
+  recentCollections(limit = 30) {
+    return this.db.prepare(`
+      SELECT c.*,
+        SUM(CASE WHEN i.status = 'pendente' THEN 1 ELSE 0 END) AS pendentes,
+        SUM(CASE WHEN i.status = 'impresso' THEN 1 ELSE 0 END) AS impressos,
+        SUM(CASE WHEN i.status = 'nao_encontrado' THEN 1 ELSE 0 END) AS nao_encontrados,
+        SUM(CASE WHEN i.status != 'descartado' THEN 1 ELSE 0 END) AS itens
+      FROM coletas c LEFT JOIN coleta_itens i ON i.coleta_id = c.id
+      WHERE c.status != 'descartada'
+      GROUP BY c.id
+      ORDER BY c.atualizada_em DESC, c.id DESC
+      LIMIT ?`).all(limit);
+  }
+
+  // Produtos lidos em coletas enviadas que ainda não tiveram etiqueta impressa.
+  pendingScanProducts() {
+    return this.db.prepare(`
+      SELECT i.produto_id, MAX(i.lido_em) AS lido_em, SUM(i.leituras) AS leituras,
+        GROUP_CONCAT(DISTINCT c.operador) AS operadores
+      FROM coleta_itens i JOIN coletas c ON c.id = i.coleta_id
+      WHERE c.status = 'enviada' AND i.status = 'pendente' AND i.produto_id IS NOT NULL
+      GROUP BY i.produto_id`).all();
+  }
+
+  markScanItemsPrinted(productIds, jobId, now) {
+    const statement = this.db.prepare(`
+      UPDATE coleta_itens SET status = 'impresso', resolvido_em = ?, lote_id = ?
+      WHERE status = 'pendente' AND produto_id = ?
+        AND coleta_id IN (SELECT id FROM coletas WHERE status = 'enviada')`);
+    this.transaction(() => {
+      for (const id of productIds) statement.run(now, jobId, id);
+    });
+  }
+
+  discardPendingScans(now, productId = null) {
+    const where = productId ? "AND produto_id = ?" : "";
+    const args = productId ? [now, productId] : [now];
+    return Number(this.db.prepare(`
+      UPDATE coleta_itens SET status = 'descartado', resolvido_em = ?
+      WHERE status IN ('pendente', 'nao_encontrado') ${where}
+        AND coleta_id IN (SELECT id FROM coletas WHERE status = 'enviada')`).run(...args).changes);
   }
 
   close() {
